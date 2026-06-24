@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="motor_logo.png">motor_logo.png</file>
+        <file alias="app_black.png">app_black.png</file>
+        <file alias="app_white.png">app_white.png</file>
+        <file alias="app_black.ico">app_black.ico</file>
+        <file alias="app_white.ico">app_white.ico</file>
+    </qresource>
+</RCC>
