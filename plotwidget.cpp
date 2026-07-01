@@ -7,7 +7,7 @@
 AxisPlotWidget::AxisPlotWidget(QWidget *parent)
     : QWidget(parent)
 {
-    setMinimumHeight(180);
+    setMinimumHeight(215);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
@@ -61,12 +61,12 @@ QVector<QPointF> AxisPlotWidget::makeSeries(const QRectF &rect, int index) const
         const double x = rect.left() + t * rect.width();
         double y = center;
 
-        if (m_title == "Axis 1") {
+        if (m_title == "SPEED") {
             const double ramp = qBound(0.0, (t - 0.12) / 0.34, 1.0);
             const double fall = t > 0.88 ? (t - 0.88) / 0.12 : 0.0;
             y = rect.bottom() - rect.height() * (0.25 + 0.45 * ramp - 0.18 * fall);
             y += qSin(t * 8.0 + phase) * rect.height() * 0.015;
-        } else if (m_title == "Axis 2") {
+        } else if (m_title == "POS") {
             y = rect.center().y() + rect.height() * 0.28 * qCos(t * M_PI * 1.25 + phase);
             y -= rect.height() * 0.42 * t;
             if (index == 1) {
@@ -98,15 +98,9 @@ void AxisPlotWidget::paintEvent(QPaintEvent *event)
     painter.setBrush(QColor("#ffffff"));
     painter.drawRoundedRect(bounds, 8, 8);
 
-    const QRectF header(bounds.left(), bounds.top(), bounds.width(), 36);
+    const QRectF header(bounds.left(), bounds.top(), bounds.width(), 28);
     painter.setPen(QPen(QColor("#e8eef6"), 1));
     painter.drawLine(header.bottomLeft(), header.bottomRight());
-
-    QFont titleFont = font();
-    titleFont.setBold(true);
-    painter.setFont(titleFont);
-    painter.setPen(QColor("#111827"));
-    painter.drawText(header.adjusted(12, 0, -12, 0), Qt::AlignVCenter | Qt::AlignLeft, m_title);
 
     int legendX = static_cast<int>(header.right()) - 12;
     QFont smallFont = font();
@@ -124,7 +118,7 @@ void AxisPlotWidget::paintEvent(QPaintEvent *event)
                          channel.label);
     }
 
-    const QRectF plotRect = bounds.adjusted(42, 52, -18, -26);
+    const QRectF plotRect = bounds.adjusted(30, 36, -12, -30);
 
     painter.setPen(QPen(QColor("#eef3f8"), 1));
     for (int i = 0; i <= 8; ++i) {
@@ -143,8 +137,9 @@ void AxisPlotWidget::paintEvent(QPaintEvent *event)
 
     painter.setPen(QColor("#94a3b8"));
     painter.setFont(smallFont);
-    painter.drawText(QRectF(bounds.left() + 12, plotRect.top() - 8, 28, 18), Qt::AlignRight, m_unit);
-    painter.drawText(QRectF(plotRect.right() - 48, plotRect.bottom() + 6, 48, 18), Qt::AlignRight, "100 ms");
+    painter.drawText(QRectF(plotRect.left(), plotRect.bottom() + 6, plotRect.width(), 18),
+                     Qt::AlignHCenter | Qt::AlignTop,
+                     "Time/s");
 
     if (m_enabledChannels.isEmpty()) {
         painter.setPen(QColor("#94a3b8"));

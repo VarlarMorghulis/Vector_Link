@@ -13,7 +13,7 @@
 namespace {
 constexpr int SplashWidth = 430;
 constexpr int SplashHeight = 270;
-constexpr const char *FirmwareVersionText = "Firmware v1.3.10";
+constexpr const char *FirmwareVersionText = "v1.3.10";
 }
 
 SplashScreen::SplashScreen(QWidget *parent)
@@ -99,11 +99,11 @@ void SplashScreen::paintEvent(QPaintEvent *event)
     versionFont.setWeight(QFont::DemiBold);
     painter.setFont(versionFont);
     painter.setPen(QColor("#111827"));
-    painter.drawText(QRectF(0, 202, width(), 34), Qt::AlignCenter, FirmwareVersionText);
+    painter.drawText(QRectF(0, 202, width(), 34), Qt::AlignCenter, "Vector-Link");
 
     QFont nameFont = font();
     nameFont.setPointSize(9);
     painter.setFont(nameFont);
     painter.setPen(QColor("#64748b"));
-    painter.drawText(QRectF(0, 232, width(), 22), Qt::AlignCenter, "Vector Link");
+    painter.drawText(QRectF(0, 232, width(), 22), Qt::AlignCenter, FirmwareVersionText);
 }

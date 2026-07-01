@@ -5,5 +5,14 @@
         <file alias="app_white.png">app_white.png</file>
         <file alias="app_black.ico">app_black.ico</file>
         <file alias="app_white.ico">app_white.ico</file>
+        <file alias="nav_config.png">nav_config.png</file>
+        <file alias="nav_debug.png">nav_debug.png</file>
+        <file alias="nav_firmware.png">nav_firmware.png</file>
+        <file alias="nav_setting.png">nav_setting.png</file>
+        <file alias="connect.png">connect.png</file>
+        <file alias="download.png">download.png</file>
+        <file alias="cancel.png">cancel.png</file>
+        <file alias="combo_arrow.svg">combo_arrow.svg</file>
+        <file alias="firmwares/Vector Mini G431.hex">firmwares/Vector Mini G431.hex</file>
     </qresource>
 </RCC>

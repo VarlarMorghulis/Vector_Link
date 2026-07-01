@@ -14,6 +14,10 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets SerialPort)
 
 set(PROJECT_SOURCES
         main.cpp
+        firmwareupdater.cpp
+        firmwareupdater.h
+        firmwareprogressbar.cpp
+        firmwareprogressbar.h
         mainwindow.cpp
         mainwindow.h
         plotwidget.cpp
