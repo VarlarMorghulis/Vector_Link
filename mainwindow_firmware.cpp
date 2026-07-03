@@ -1,0 +1,255 @@
+#include "mainwindow.h"
+#include "firmwareupdater.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QIcon>
+#include <QLabel>
+#include <QListWidgetItem>
+#include <QMessageBox>
+#include <QSaveFile>
+#include <QSize>
+#include <QStandardPaths>
+#include <QVBoxLayout>
+QWidget *MainWindow::createFirmwarePanel()
+{
+    auto *panel = new QWidget;
+    panel->setObjectName("firmwarePanel");
+
+    auto *root = new QVBoxLayout(panel);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(12);
+
+    auto *body = new QFrame;
+    body->setObjectName("firmwareBody");
+    auto *bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(16, 16, 16, 16);
+    bodyLayout->setSpacing(2);
+
+    auto *progressRow = new QHBoxLayout;
+    progressRow->setSpacing(10);
+    m_firmwareLoadProgress = new FirmwareProgressBar;
+    m_firmwareLoadProgress->setObjectName("firmwareLoadProgress");
+    m_firmwareLoadProgress->setRange(0, 100);
+    m_firmwareLoadProgress->setValue(0);
+    m_firmwareLoadProgress->setTextVisible(true);
+    m_firmwareLoadProgress->setFormat("Host Firmware Load Status");
+    progressRow->addWidget(m_firmwareLoadProgress, 1, Qt::AlignVCenter);
+    m_firmwareDownloadLatestButton = makeButton("Download Latest");
+    m_firmwareDownloadLatestButton->setObjectName("firmwareSecondaryButton");
+    progressRow->addWidget(m_firmwareDownloadLatestButton, 0, Qt::AlignVCenter);
+    connect(m_firmwareDownloadLatestButton, &QPushButton::clicked, this, &MainWindow::importLatestFirmware);
+    bodyLayout->addLayout(progressRow);
+
+    auto *listBlock = new QWidget;
+    listBlock->setObjectName("firmwareListBlock");
+    auto *listLayout = new QVBoxLayout(listBlock);
+    listLayout->setContentsMargins(0, 0, 0, 0);
+    listLayout->setSpacing(0);
+
+    auto *listTitle = new QLabel("Firmware");
+    listTitle->setObjectName("firmwareListTitle");
+    listTitle->setAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
+    listTitle->setFixedHeight(24);
+    listLayout->addWidget(listTitle);
+
+    m_firmwareList = new QListWidget;
+    m_firmwareList->setObjectName("firmwareList");
+    listLayout->addWidget(m_firmwareList, 1);
+    bodyLayout->addWidget(listBlock, 1);
+
+    root->addWidget(body, 1);
+
+    auto *statusRow = new QHBoxLayout;
+    statusRow->setContentsMargins(0, 0, 0, 0);
+    statusRow->setSpacing(8);
+    m_firmwareUploadProgress = new FirmwareProgressBar;
+    m_firmwareUploadProgress->setObjectName("firmwareUploadProgress");
+    m_firmwareUploadProgress->setRange(0, 100);
+    m_firmwareUploadProgress->setValue(0);
+    m_firmwareUploadProgress->setTextVisible(true);
+    m_firmwareUploadProgress->setFormat("FW Upload Status");
+    statusRow->addWidget(m_firmwareUploadProgress, 1, Qt::AlignVCenter);
+
+    auto makeFirmwareIconButton = [](const QString &iconPath) {
+        auto *button = new QPushButton;
+        button->setProperty("firmwareIconButton", true);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFlat(true);
+        button->setIcon(QIcon(iconPath));
+        button->setIconSize(QSize(18, 18));
+        button->setMinimumSize(30, 30);
+        button->setMaximumSize(30, 30);
+        return button;
+    };
+
+    m_firmwareUploadButton = makeFirmwareIconButton(":/download.png");
+    m_firmwareCancelButton = makeFirmwareIconButton(":/cancel.png");
+    m_firmwareUploadButton->setToolTip("将固件上传到下位机");
+    m_firmwareCancelButton->setToolTip("停止上传进程");
+    m_firmwareUploadButton->installEventFilter(this);
+    m_firmwareCancelButton->installEventFilter(this);
+    connect(m_firmwareUploadButton, &QPushButton::clicked, this, &MainWindow::uploadSelectedFirmware);
+    connect(m_firmwareCancelButton, &QPushButton::clicked, this, &MainWindow::cancelFirmwareUpload);
+    statusRow->addWidget(m_firmwareUploadButton, 0, Qt::AlignVCenter);
+    statusRow->addWidget(m_firmwareCancelButton, 0, Qt::AlignVCenter);
+    root->addLayout(statusRow);
+
+    return panel;
+}
+
+void MainWindow::importLatestFirmware()
+{
+    constexpr const char *EmbeddedFirmwarePath = ":/firmwares/Vector Mini G431.hex";
+    constexpr const char *CachedFirmwareName = "Vector Mini G431.hex";
+
+    QFile embeddedFirmware(QString::fromUtf8(EmbeddedFirmwarePath));
+    if (!embeddedFirmware.exists() || !embeddedFirmware.open(QIODevice::ReadOnly)) {
+        if (m_firmwareLoadProgress) {
+            m_firmwareLoadProgress->setValue(0);
+            m_firmwareLoadProgress->setFormat("Built-in firmware missing");
+        }
+        QMessageBox::warning(this, "Firmware", "Built-in firmware resource was not found.");
+        return;
+    }
+    if (m_firmwareLoadProgress) {
+        m_firmwareLoadProgress->setValue(25);
+        m_firmwareLoadProgress->setFormat("Reading built-in firmware");
+    }
+    const QByteArray firmwareData = embeddedFirmware.readAll();
+    embeddedFirmware.close();
+    if (m_firmwareLoadProgress) {
+        m_firmwareLoadProgress->setValue(55);
+        m_firmwareLoadProgress->setFormat("Preparing host cache");
+    }
+
+    QString cacheRoot = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (cacheRoot.isEmpty()) {
+        cacheRoot = QDir::currentPath();
+    }
+    QDir cacheDir(cacheRoot);
+    if (!cacheDir.exists("firmwares") && !cacheDir.mkpath("firmwares")) {
+        if (m_firmwareLoadProgress) {
+            m_firmwareLoadProgress->setValue(0);
+            m_firmwareLoadProgress->setFormat("Cache create failed");
+        }
+        QMessageBox::warning(this, "Firmware", "Could not create firmware cache directory.");
+        return;
+    }
+
+    const QString destination = cacheDir.filePath(QStringLiteral("firmwares/") +
+                                                  QString::fromUtf8(CachedFirmwareName));
+    QFile oldFirmware(destination);
+    if (oldFirmware.exists()) {
+        oldFirmware.setPermissions(QFileDevice::ReadOwner |
+                                   QFileDevice::WriteOwner |
+                                   QFileDevice::ReadUser |
+                                   QFileDevice::WriteUser);
+        oldFirmware.remove();
+    }
+
+    QSaveFile firmwareFile(destination);
+    if (!firmwareFile.open(QIODevice::WriteOnly) ||
+        firmwareFile.write(firmwareData) != firmwareData.size() ||
+        !firmwareFile.commit()) {
+        if (m_firmwareLoadProgress) {
+            m_firmwareLoadProgress->setValue(0);
+            m_firmwareLoadProgress->setFormat("Host load failed");
+        }
+        QMessageBox::warning(this, "Firmware", "Could not write firmware into the host cache:\n" + destination);
+        return;
+    }
+
+    if (m_firmwareList) {
+        m_firmwareList->clear();
+        auto *item = new QListWidgetItem(QString::fromUtf8(CachedFirmwareName));
+        item->setData(Qt::UserRole, destination);
+        m_firmwareList->addItem(item);
+        m_firmwareList->setCurrentRow(0);
+    }
+    if (m_firmwareLoadProgress) {
+        m_firmwareLoadProgress->setValue(100);
+        m_firmwareLoadProgress->setFormat("Host Load Done");
+    }
+}
+
+void MainWindow::uploadSelectedFirmware()
+{
+    if (!m_firmwareList || !m_firmwareList->currentItem()) {
+        QMessageBox::information(this, "Firmware", "Please click Download Latest first.");
+        return;
+    }
+    if (!m_serial->isOpen()) {
+        QMessageBox::information(this, "Firmware", "Please connect the device first.");
+        return;
+    }
+
+    const QString path = m_firmwareList->currentItem()->data(Qt::UserRole).toString();
+    if (m_firmwareDownloadLatestButton) {
+        m_firmwareDownloadLatestButton->setEnabled(false);
+    }
+    if (m_firmwareUploadButton) {
+        m_firmwareUploadButton->setEnabled(false);
+    }
+    if (m_firmwareCancelButton) {
+        m_firmwareCancelButton->setEnabled(true);
+    }
+    if (m_firmwareUploadProgress) {
+        m_firmwareUploadProgress->setValue(0);
+        m_firmwareUploadProgress->setFormat("Starting upload");
+    }
+    QString error;
+    if (!m_firmwareUpdater->uploadHexFile(path, &error)) {
+        if (!m_serial->isOpen() || error.contains("disconnected", Qt::CaseInsensitive)) {
+            if (m_serial->isOpen()) {
+                m_serial->close();
+            }
+            updateSerialState(false);
+            refreshPorts();
+        } else {
+            updateSerialState(true);
+        }
+        if (m_firmwareUploadProgress) {
+            m_firmwareUploadProgress->setValue(0);
+            m_firmwareUploadProgress->setFormat(error.isEmpty() ? "Upload failed" : error);
+        }
+        if (m_firmwareDownloadLatestButton) {
+            m_firmwareDownloadLatestButton->setEnabled(true);
+        }
+        if (m_firmwareUploadButton) {
+            m_firmwareUploadButton->setEnabled(true);
+        }
+        QMessageBox::warning(this, "Firmware", error.isEmpty() ? "Firmware upload failed." : error);
+        return;
+    }
+
+    updateSerialState(true);
+    if (m_firmwareUploadProgress) {
+        m_firmwareUploadProgress->setValue(100);
+        m_firmwareUploadProgress->setFormat("Upload done");
+    }
+    if (m_firmwareDownloadLatestButton) {
+        m_firmwareDownloadLatestButton->setEnabled(true);
+    }
+    if (m_firmwareUploadButton) {
+        m_firmwareUploadButton->setEnabled(true);
+    }
+}
+
+void MainWindow::cancelFirmwareUpload()
+{
+    if (m_firmwareUpdater) {
+        m_firmwareUpdater->cancel();
+    }
+    if (m_firmwareUploadProgress) {
+        m_firmwareUploadProgress->setFormat("Upload cancelled");
+    }
+    if (m_firmwareDownloadLatestButton) {
+        m_firmwareDownloadLatestButton->setEnabled(true);
+    }
+    if (m_firmwareUploadButton) {
+        m_firmwareUploadButton->setEnabled(true);
+    }
+}

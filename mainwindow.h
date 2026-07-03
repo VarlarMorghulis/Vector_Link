@@ -5,6 +5,7 @@
 #include "plotwidget.h"
 
 #include <QAction>
+#include <QByteArray>
 #include <QComboBox>
 #include <QIcon>
 #include <QLabel>
@@ -24,6 +25,9 @@ class MainWindow : public QMainWindow
 public:
     MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void refreshPorts();
@@ -46,6 +50,10 @@ private:
     };
 
     QSerialPort *m_serial = nullptr;
+    quint8 m_paramSeq = 0;
+    QByteArray m_paramRxBuffer;
+    bool m_expectedSerialClose = false;
+    bool m_serialDisconnectWarningShown = false;
     QTimer *m_portScanTimer = nullptr;
     QComboBox *m_portCombo = nullptr;
     QPushButton *m_connectButton = nullptr;
@@ -85,6 +93,10 @@ private:
     int enabledChannelCount() const;
     void styleApp();
     void updateSerialState(bool connected);
+    bool sendParameterWrite(quint16 paramId, float value);
+    bool readParameterValue(quint16 paramId, float *value);
+    void closeSerialPort(bool expectedClose);
+    void handleUnexpectedSerialDisconnect();
     void setMode(int index);
 };
 #endif // MAINWINDOW_H

@@ -12,6 +12,9 @@
         <file alias="connect.png">connect.png</file>
         <file alias="download.png">download.png</file>
         <file alias="cancel.png">cancel.png</file>
+        <file alias="upload.png">upload.png</file>
+        <file alias="up.png">up.png</file>
+        <file alias="down.png">down.png</file>
         <file alias="combo_arrow.svg">combo_arrow.svg</file>
         <file alias="firmwares/Vector Mini G431.hex">firmwares/Vector Mini G431.hex</file>
     </qresource>

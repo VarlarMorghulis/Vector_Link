@@ -18,8 +18,16 @@ set(PROJECT_SOURCES
         firmwareupdater.h
         firmwareprogressbar.cpp
         firmwareprogressbar.h
+        vectorlinkprotocol.cpp
+        vectorlinkprotocol.h
         mainwindow.cpp
         mainwindow.h
+        mainwindow_debug.cpp
+        mainwindow_firmware.cpp
+        mainwindow_navigation.cpp
+        mainwindow_parameters.cpp
+        mainwindow_plot.cpp
+        mainwindow_serial.cpp
         plotwidget.cpp
         plotwidget.h
         splashscreen.cpp

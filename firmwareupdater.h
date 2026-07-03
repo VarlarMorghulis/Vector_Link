@@ -2,6 +2,7 @@
 #define FIRMWAREUPDATER_H
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QSerialPort>
 #include <QString>
@@ -56,6 +57,8 @@ private:
     QByteArray m_rxBuffer;
     quint8 m_seq = 0;
     bool m_cancelled = false;
+    mutable QElapsedTimer m_presenceCheckTimer;
+    mutable bool m_lastPresence = true;
 };
 
 #endif

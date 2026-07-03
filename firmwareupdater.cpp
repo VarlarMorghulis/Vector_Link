@@ -26,7 +26,7 @@ constexpr quint8 OpFwAbort = 0x35;
 constexpr quint8 OpFwEnterBoot = 0x36;
 
 constexpr quint32 AppBase = 0x08008000;
-constexpr quint32 AppEnd = 0x0801C000;
+constexpr quint32 AppImageEnd = 0x0801BFE0;
 constexpr int DataChunkSize = 48;
 constexpr quint16 Stm32VendorId = 0x0483;
 constexpr quint16 Stm32CdcProductId = 0x5740;
@@ -112,12 +112,20 @@ bool waitForPortCycle(const QString &portName, int disappearMs, int reappearMs, 
     waitWithEvents(900);
     return !disappeared;
 }
+
+bool isDisconnectError(QSerialPort::SerialPortError error)
+{
+    return error == QSerialPort::ResourceError ||
+           error == QSerialPort::DeviceNotFoundError ||
+           error == QSerialPort::PermissionError;
+}
 }
 
 FirmwareUpdater::FirmwareUpdater(QSerialPort *serial, QObject *parent)
     : QObject(parent)
     , m_serial(serial)
 {
+    m_presenceCheckTimer.invalidate();
 }
 
 bool FirmwareUpdater::uploadHexFile(const QString &path, QString *errorMessage)
@@ -137,7 +145,8 @@ bool FirmwareUpdater::uploadHexFile(const QString &path, QString *errorMessage)
     const QString originalPort = m_serial->portName();
     emit progressChanged(1, "Entering bootloader");
     const bool enterAcked = requestBootloaderEntry();
-    m_serial->waitForBytesWritten(200);
+    m_serial->flush();
+    waitWithEvents(200);
     m_serial->close();
     Q_UNUSED(enterAcked);
     bool sawBootDisconnect = false;
@@ -210,7 +219,8 @@ bool FirmwareUpdater::uploadHexFile(const QString &path, QString *errorMessage)
 
     emit progressChanged(98, "Rebooting device");
     sendCommand(OpFwReboot, QByteArray(), nullptr, 500, 1);
-    m_serial->waitForBytesWritten(200);
+    m_serial->flush();
+    waitWithEvents(200);
     m_serial->close();
 
     emit progressChanged(99, "Reconnecting device");
@@ -303,7 +313,7 @@ bool FirmwareUpdater::parseHexFile(const QString &path, FirmwareImage *image, QS
             const quint32 absolute = upper + address;
             for (int i = 0; i < record.size(); ++i) {
                 const quint32 addr = absolute + quint32(i);
-                if (addr < AppBase || addr >= AppEnd) {
+                if (addr < AppBase || addr >= AppImageEnd) {
                     if (errorMessage) {
                         *errorMessage = QString("HEX address 0x%1 is outside app region.")
                                             .arg(addr, 8, 16, QLatin1Char('0'));
@@ -348,7 +358,7 @@ bool FirmwareUpdater::parseHexFile(const QString &path, FirmwareImage *image, QS
                         (quint32(quint8(data[2])) << 16) | (quint32(quint8(data[3])) << 24);
     const quint32 reset = quint8(data[4]) | (quint32(quint8(data[5])) << 8) |
                           (quint32(quint8(data[6])) << 16) | (quint32(quint8(data[7])) << 24);
-    if (msp < 0x20000000U || msp >= 0x20008000U || reset < AppBase || reset >= AppEnd) {
+    if (msp < 0x20000000U || msp >= 0x20008000U || reset < AppBase || reset >= AppImageEnd) {
         if (errorMessage) {
             *errorMessage = "Firmware vector table is invalid.";
         }
@@ -372,7 +382,7 @@ bool FirmwareUpdater::sendCommand(quint8 op,
     quint8 lastStatus = 0;
 
     auto trySend = [&](bool useAckReq, QString *attemptError, quint8 *attemptStatus) {
-        if (!deviceStillPresent()) {
+        if (!m_serial || !m_serial->isOpen() || isDisconnectError(m_serial->error()) || !deviceStillPresent()) {
             if (attemptError) {
                 *attemptError = "USB device disconnected.";
             }
@@ -380,14 +390,36 @@ bool FirmwareUpdater::sendCommand(quint8 op,
         }
         const quint8 seq = ++m_seq;
         const QByteArray frame = buildFrame(op, payload, useAckReq);
-        m_serial->write(frame);
-        if (!m_serial->waitForBytesWritten(150)) {
-            if (!deviceStillPresent()) {
+        const qint64 written = m_serial->write(frame);
+        if (written != frame.size()) {
+            if (attemptError) {
+                *attemptError = "USB write failed.";
+            }
+            return deviceStillPresent() ? AckResult::Timeout : AckResult::Disconnected;
+        }
+
+        QElapsedTimer writeTimer;
+        writeTimer.start();
+        QElapsedTimer disconnectTimer;
+        disconnectTimer.start();
+        while (m_serial->bytesToWrite() > 0 && writeTimer.elapsed() < 150 && !m_cancelled) {
+            const bool shouldCheckPhysicalPort = disconnectTimer.elapsed() >= 50;
+            if (!m_serial->isOpen() ||
+                isDisconnectError(m_serial->error()) ||
+                (shouldCheckPhysicalPort && !deviceStillPresent())) {
                 if (attemptError) {
                     *attemptError = "USB device disconnected.";
                 }
                 return AckResult::Disconnected;
             }
+            if (shouldCheckPhysicalPort) {
+                disconnectTimer.restart();
+            }
+            m_serial->flush();
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+            QThread::msleep(1);
+        }
+        if (m_serial->bytesToWrite() > 0) {
             return AckResult::Timeout;
         }
         return waitForAck(seq, op, attemptError, timeoutMs, attemptStatus);
@@ -465,18 +497,31 @@ FirmwareUpdater::AckResult FirmwareUpdater::waitForAck(quint8 seq,
 {
     QElapsedTimer timer;
     timer.start();
+    QElapsedTimer disconnectTimer;
+    disconnectTimer.start();
 
     while (timer.elapsed() < timeoutMs && !m_cancelled) {
-        if (!deviceStillPresent()) {
+        const bool shouldCheckPhysicalPort = disconnectTimer.elapsed() >= 100;
+        if (!m_serial ||
+            !m_serial->isOpen() ||
+            isDisconnectError(m_serial->error()) ||
+            (shouldCheckPhysicalPort && !deviceStillPresent())) {
             if (errorMessage) {
                 *errorMessage = "USB device disconnected.";
             }
             return AckResult::Disconnected;
         }
-        if (m_serial->waitForReadyRead(20)) {
-            m_rxBuffer.append(m_serial->readAll());
+        if (shouldCheckPhysicalPort) {
+            disconnectTimer.restart();
         }
-        QCoreApplication::processEvents();
+
+        if (m_serial->bytesAvailable() > 0) {
+            m_rxBuffer.append(m_serial->readAll());
+        } else if (m_serial->waitForReadyRead(1)) {
+            m_rxBuffer.append(m_serial->readAll());
+        } else {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+        }
 
         while (m_rxBuffer.size() >= 10) {
             const int sof = m_rxBuffer.indexOf(QByteArray::fromRawData("\xA5\x5A", 2));
@@ -540,10 +585,12 @@ bool FirmwareUpdater::requestBootloaderEntry()
     }
 
     m_serial->write(buildFrame(OpFwEnterBoot, QByteArray(), true));
-    m_serial->waitForBytesWritten(200);
+    m_serial->flush();
+    waitWithEvents(80);
     QThread::msleep(80);
     m_serial->write(buildFrame(OpFwEnterBoot, QByteArray(), false));
-    m_serial->waitForBytesWritten(200);
+    m_serial->flush();
+    waitWithEvents(80);
     return false;
 }
 
@@ -579,6 +626,8 @@ bool FirmwareUpdater::reconnectDevice(const QString &preferredPort, QString *err
             m_serial->setStopBits(QSerialPort::OneStop);
             m_serial->setFlowControl(QSerialPort::NoFlowControl);
             if (m_serial->open(QIODevice::ReadWrite)) {
+                m_serial->setDataTerminalReady(true);
+                m_serial->setRequestToSend(true);
                 return true;
             }
         }
@@ -604,13 +653,20 @@ bool FirmwareUpdater::deviceStillPresent() const
         return false;
     }
 
+    if (m_presenceCheckTimer.isValid() && m_presenceCheckTimer.elapsed() < 100) {
+        return m_lastPresence;
+    }
+
     const auto ports = QSerialPortInfo::availablePorts();
+    m_lastPresence = false;
     for (const auto &port : ports) {
         if (port.portName() == currentPort) {
-            return true;
+            m_lastPresence = true;
+            break;
         }
     }
-    return false;
+    m_presenceCheckTimer.restart();
+    return m_lastPresence;
 }
 
 quint16 FirmwareUpdater::crc16Ccitt(const QByteArray &data)
