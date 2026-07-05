@@ -4,11 +4,9 @@
 #include <QGraphicsOpacityEffect>
 #include <QPainter>
 #include <QPainterPath>
-#include <QParallelAnimationGroup>
 #include <QPropertyAnimation>
 #include <QScreen>
 #include <QSequentialAnimationGroup>
-#include <QTimer>
 
 namespace {
 constexpr int SplashWidth = 430;
@@ -20,7 +18,7 @@ SplashScreen::SplashScreen(QWidget *parent)
     : QWidget(parent)
     , m_logo(QPixmap(":/motor_logo.png"))
 {
-    setWindowFlags(Qt::FramelessWindowHint | Qt::SplashScreen | Qt::WindowStaysOnTopHint);
+    setWindowFlags(Qt::FramelessWindowHint | Qt::SplashScreen);
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_ShowWithoutActivating);
     setFixedSize(SplashWidth, SplashHeight);
@@ -38,6 +36,7 @@ SplashScreen::SplashScreen(QWidget *parent)
 void SplashScreen::start()
 {
     show();
+    raise();
 
     auto *fadeIn = new QPropertyAnimation(m_opacityEffect, "opacity");
     fadeIn->setDuration(320);

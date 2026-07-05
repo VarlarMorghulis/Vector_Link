@@ -12,11 +12,12 @@ int main(int argc, char *argv[])
     QApplication::setWindowIcon(QIcon(":/app_black.png"));
 
     auto *splash = new SplashScreen;
-    MainWindow w;
-    QObject::connect(splash, &SplashScreen::finished, &w, [&w]() {
-        w.show();
-        w.raise();
-        w.activateWindow();
+    QObject::connect(splash, &SplashScreen::finished, &a, []() {
+        auto *window = new MainWindow;
+        window->setAttribute(Qt::WA_DeleteOnClose);
+        window->show();
+        window->raise();
+        window->activateWindow();
     });
     splash->start();
 

@@ -4,6 +4,7 @@
 #include "firmwareprogressbar.h"
 #include "plotwidget.h"
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QByteArray>
 #include <QComboBox>
@@ -17,6 +18,9 @@
 #include <QStackedLayout>
 #include <QTimer>
 #include <QToolButton>
+#include <QVector>
+
+#include <functional>
 
 class MainWindow : public QMainWindow
 {
@@ -28,6 +32,8 @@ public:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private slots:
     void refreshPorts();
@@ -49,6 +55,49 @@ private:
         QList<PlotChannel> channels;
     };
 
+    struct ParameterBinding
+    {
+        quint16 paramId = 0;
+        bool writable = true;
+        bool readable = true;
+        std::function<bool(double *)> readUiValue;
+        std::function<void(double)> writeUiValue;
+        std::function<void()> restoreDefault;
+    };
+
+    struct ParameterUiBinding
+    {
+        QString key;
+        QObject *owner = nullptr;
+        std::function<void(double)> writeUiValue;
+    };
+
+    enum class DebugDisplayMode
+    {
+        MotorReleased,
+        CurrentMode,
+        SpeedMode,
+        PositionMode,
+        MotorIdentification,
+        EncoderCalibration,
+    };
+
+    enum class DebugFault
+    {
+        None,
+        CurrentOffsetError,
+        EncoderError,
+        PolePairsError,
+        CanTimeout,
+        ResistanceTooHigh,
+        InductanceTooHigh,
+        FluxTooHigh,
+        OverCurrent,
+        OverVoltage,
+        UnderVoltage,
+        OverTemperature,
+    };
+
     QSerialPort *m_serial = nullptr;
     quint8 m_paramSeq = 0;
     QByteArray m_paramRxBuffer;
@@ -67,12 +116,28 @@ private:
     QWidget *m_emptyPanel = nullptr;
     QWidget *m_firmwarePanel = nullptr;
     QWidget *m_parameterPanel = nullptr;
+    QWidget *m_workArea = nullptr;
+    QWidget *m_topReserve = nullptr;
+    QWidget *m_paramActionPanel = nullptr;
+    QWidget *m_topStatusPanel = nullptr;
+    QLabel *m_topModeValue = nullptr;
+    QLabel *m_topFaultValue = nullptr;
+    QPushButton *m_topClearFaultButton = nullptr;
+    DebugDisplayMode m_topDisplayMode = DebugDisplayMode::MotorReleased;
+    DebugFault m_topFault = DebugFault::None;
+    bool m_windowsIconsApplied = false;
     QListWidget *m_firmwareList = nullptr;
     FirmwareProgressBar *m_firmwareLoadProgress = nullptr;
     FirmwareProgressBar *m_firmwareUploadProgress = nullptr;
     QPushButton *m_firmwareDownloadLatestButton = nullptr;
     QPushButton *m_firmwareUploadButton = nullptr;
     QPushButton *m_firmwareCancelButton = nullptr;
+    QAbstractButton *m_paramDefaultButton = nullptr;
+    QAbstractButton *m_paramDownloadAllButton = nullptr;
+    QAbstractButton *m_paramUploadAllButton = nullptr;
+    QVector<ParameterBinding> m_parameterBindings;
+    QVector<ParameterUiBinding> m_parameterUiBindings;
+    bool m_syncingParameterUi = false;
     class FirmwareUpdater *m_firmwareUpdater = nullptr;
 
     QWidget *createRail();
@@ -83,6 +148,8 @@ private:
     QWidget *createControlCard();
     QWidget *createParameterTable();
     QWidget *createSerialPanel();
+    QWidget *createParameterActionPanel();
+    QWidget *createTopStatusPanel();
     QPushButton *makeModeButton(const QString &iconPath, bool active = false);
     QPushButton *makeButton(const QString &text, bool primary = false);
     AxisUi createAxis(const QString &title,
@@ -94,7 +161,29 @@ private:
     void styleApp();
     void updateSerialState(bool connected);
     bool sendParameterWrite(quint16 paramId, float value);
+    bool sendParameterWriteConfirmed(quint16 paramId, float value, float *confirmedValue = nullptr);
     bool readParameterValue(quint16 paramId, float *value);
+    bool saveParametersToFlash();
+    bool waitForParameterResponse(quint8 seq,
+                                  quint8 expectedOp,
+                                  int expectedPayloadLen,
+                                  bool expectParamId,
+                                  quint16 paramId,
+                                  float *value,
+                                  quint8 *status,
+                                  int timeoutMs);
+    void restoreDefaultParameters();
+    void downloadAllParameters();
+    void uploadAllParameters();
+    void setParameterActionButtonsEnabled(bool enabled);
+    void registerParameterUiBinding(const QString &key, QObject *owner, std::function<void(double)> writeUiValue);
+    void syncParameterUiValue(const QString &key, QObject *source, double value);
+    void positionParameterActionPanel();
+    void setTopDisplayMode(DebugDisplayMode mode);
+    void setTopFault(DebugFault fault);
+    void refreshTopStatusUi();
+    static QString topDisplayModeText(DebugDisplayMode mode);
+    static QString topFaultText(DebugFault fault);
     void closeSerialPort(bool expectedClose);
     void handleUnexpectedSerialDisconnect();
     void setMode(int index);

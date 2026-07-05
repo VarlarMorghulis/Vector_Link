@@ -15,8 +15,13 @@ QWidget *MainWindow::createRail()
     layout->setContentsMargins(0, 0, 0, 12);
     layout->setSpacing(2);
 
-    const QStringList icons = {":/nav_firmware.png", ":/nav_config.png", ":/nav_debug.png", ":/nav_setting.png"};
-    const QStringList tips = {"固件", "参数", "调试", "设定"};
+    const QStringList icons = {":/nav_firmware.png", ":/nav_debug.png", ":/nav_config.png", ":/nav_setting.png"};
+    const QStringList tips = {
+        QStringLiteral("\u56fa\u4ef6"),
+        QStringLiteral("\u53c2\u6570"),
+        QStringLiteral("\u8c03\u8bd5"),
+        QStringLiteral("\u8bbe\u5b9a"),
+    };
     for (int i = 0; i < icons.size(); ++i) {
         auto *button = makeModeButton(icons.at(i), i == 0);
         button->setToolTip(tips.at(i));
@@ -82,6 +87,32 @@ void MainWindow::styleApp()
             border: none;
             border-bottom: 1px solid #dce5f1;
             border-radius: 0;
+        }
+        QWidget#topStatusPanel {
+            background: transparent;
+            border: none;
+        }
+        QLabel#topStatusIconCaption {
+            background: transparent;
+            padding: 0;
+        }
+        QLabel#topStatusValue {
+            background: #ffffff;
+            border: 1px solid #d7e0ec;
+            border-radius: 4px;
+            color: #111827;
+            padding: 0 6px;
+            font-size: 12px;
+        }
+        QPushButton#topClearFaultButton {
+            border: none;
+            border-radius: 0;
+            background: transparent;
+            padding: 0;
+            margin: 0;
+        }
+        QPushButton#topClearFaultButton:hover {
+            background: #eef4ff;
         }
         #leftPanel, #card {
             background: #ffffff;
@@ -168,18 +199,18 @@ void MainWindow::styleApp()
         QPushButton#parameterMenuItem {
             border: 1px solid #d1d5db;
             border-radius: 7px;
-            background: #f3f4f6;
-            padding: 10px 12px;
+            background: #ffffff;
+            padding: 10px 14px;
             text-align: left;
             color: #111827;
             font-size: 15px;
         }
         QPushButton#parameterMenuItem:hover {
-            background: #eef4ff;
+            background: #ffffff;
             border-color: #bfdbfe;
         }
         QPushButton#parameterMenuItem[active="true"] {
-            background: #f3f4f6;
+            background: #ffffff;
             border-color: #111827;
         }
         #parameterEditor {
@@ -251,7 +282,8 @@ void MainWindow::styleApp()
         QPushButton#paramStepButton:hover {
             background: #eef4ff;
         }
-        QPushButton#paramUploadButton {
+        QPushButton#paramUploadButton,
+        QPushButton#paramExplainButton {
             border: none;
             border-radius: 0;
             background: transparent;
@@ -262,8 +294,155 @@ void MainWindow::styleApp()
             min-height: 24px;
             max-height: 24px;
         }
-        QPushButton#paramUploadButton:hover {
+        QPushButton#paramUploadButton:hover,
+        QPushButton#paramExplainButton:hover {
             background: #eef4ff;
+        }
+        QScrollArea#debugModeTabScroll, QScrollArea#debugParamScroll {
+            background: transparent;
+            border: none;
+        }
+        QScrollArea#debugParamScroll QScrollBar:vertical {
+            background: transparent;
+            width: 8px;
+            margin: 0;
+        }
+        QScrollArea#debugParamScroll QScrollBar::handle:vertical {
+            background: #cbd5e1;
+            border-radius: 4px;
+            min-height: 24px;
+        }
+        QScrollArea#debugParamScroll QScrollBar::add-line:vertical,
+        QScrollArea#debugParamScroll QScrollBar::sub-line:vertical {
+            height: 0;
+        }
+        QWidget#debugModeTabBar,
+        QWidget#debugRunStopPanel,
+        QWidget#debugParamRow {
+            background: transparent;
+            border: none;
+        }
+        QWidget#debugSetpointPanel {
+            background: #ffffff;
+            border: none;
+        }
+        QWidget#debugSetpointPanel QWidget {
+            background: #ffffff;
+        }
+        QWidget#debugParamBox {
+            background: #ffffff;
+            border: 1px solid #dce5f1;
+            border-radius: 6px;
+        }
+        QWidget#debugParamPage,
+        QScrollArea#debugParamScroll QWidget,
+        QScrollArea#debugParamScroll > QWidget > QWidget,
+        QScrollArea#debugParamScroll > QWidget {
+            background: #ffffff;
+        }
+        QPushButton#debugModeTab {
+            border: none;
+            border-left: 3px solid transparent;
+            border-radius: 0;
+            background: #ffffff;
+            padding: 0 1px 0 3px;
+            color: #111827;
+            text-align: left;
+            font-size: 10px;
+            min-height: 16px;
+            max-height: 16px;
+        }
+        QPushButton#debugModeTab:hover {
+            background: #f1f5f9;
+            border-left-color: #cbd5e1;
+        }
+        QPushButton#debugModeTab[active="true"] {
+            background: #ffffff;
+            border-left-color: #111827;
+            font-weight: 600;
+        }
+        QPushButton#debugModeTabScrollButton,
+        QPushButton#debugParamUploadButton,
+        QPushButton#debugParamExplainButton,
+        QPushButton#debugRunStopButton {
+            border: none;
+            border-radius: 0;
+            background: transparent;
+            padding: 0;
+            margin: 0;
+        }
+        QPushButton#debugModeTabScrollButton:hover,
+        QPushButton#debugParamUploadButton:hover,
+        QPushButton#debugParamExplainButton:hover,
+        QPushButton#debugRunStopButton:hover {
+            background: #eef4ff;
+        }
+        QWidget#debugParamChoicePanel {
+            background: transparent;
+            border: none;
+        }
+        QLabel#debugParamChoiceIcon {
+            background: transparent;
+            border: none;
+            padding: 0;
+            margin: 0;
+        }
+        QLabel#debugParamLabel {
+            background: transparent;
+            color: #111827;
+            font-size: 12px;
+        }
+        QWidget#debugParamInputFrame {
+            border: 1px solid #d7e0ec;
+            border-radius: 4px;
+            background: #ffffff;
+        }
+        QLineEdit#debugParamInput,
+        QLineEdit#debugSliderRangeInput,
+        QComboBox#debugParamCombo {
+            border: none;
+            border-radius: 0;
+            background: #ffffff;
+            padding: 0;
+            color: #111827;
+            min-height: 18px;
+        }
+        QComboBox#debugParamCombo::drop-down {
+            border: none;
+            width: 16px;
+        }
+        QComboBox#debugParamCombo::down-arrow {
+            image: url(:/combo_arrow_down2.png);
+            width: 8px;
+            height: 8px;
+        }
+        QLineEdit#debugSliderRangeInput {
+            border: 1px solid #d7e0ec;
+            border-radius: 4px;
+            padding: 1px 4px;
+        }
+        QLabel#debugParamUnit,
+        QLabel#debugSliderUnit {
+            background: transparent;
+            color: #64748b;
+            padding: 0;
+            font-size: 11px;
+        }
+        QSlider#debugSetpointSlider::groove:horizontal {
+            height: 3px;
+            background: #111827;
+        }
+        QSlider#debugSetpointSlider {
+            background: #ffffff;
+        }
+        QSlider#debugSetpointSlider::handle:horizontal {
+            width: 26px;
+            height: 26px;
+            margin: -12px 0;
+            border: none;
+            border-radius: 0;
+            background: transparent;
+            image: url(:/debug_slider_motor.png);
         }
         QComboBox#paramEditCombo {
             border: 1px solid #d7e0ec;
@@ -306,6 +485,10 @@ void MainWindow::styleApp()
         QPushButton:hover {
             background: #eef4ff;
             border-color: #bfdbfe;
+        }
+        #parameterActionPanel {
+            background: transparent;
+            border: none;
         }
         QPushButton[primary="true"] {
             background: #2563eb;
@@ -396,9 +579,9 @@ void MainWindow::styleApp()
             padding-right: 1px;
         }
         QComboBox::down-arrow {
-            image: url(:/combo_arrow.svg);
-            width: 18px;
-            height: 18px;
+            image: url(:/combo_arrow_down2.png);
+            width: 12px;
+            height: 12px;
         }
         QHeaderView::section {
             background: #f8fafc;
@@ -435,4 +618,5 @@ void MainWindow::setMode(int index)
     if (m_emptyPanel) {
         m_emptyPanel->setVisible(!firmwareMode && !parameterMode && !debugMode);
     }
+    positionParameterActionPanel();
 }

@@ -5,6 +5,8 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <utility>
+#include <QAbstractButton>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleValidator>
@@ -13,9 +15,13 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QEventLoop>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QDebug>
 #include <QSignalBlocker>
@@ -48,6 +54,119 @@ float readFloat32(const QByteArray &data, int offset)
     std::memcpy(&value, &raw, sizeof(value));
     return value;
 }
+
+class ParameterBinaryDotButton final : public QAbstractButton
+{
+public:
+    explicit ParameterBinaryDotButton(QWidget *parent = nullptr)
+        : QAbstractButton(parent)
+    {
+        setCheckable(true);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setFixedSize(18, 18);
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(18, 18);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        Q_UNUSED(event)
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const qreal side = qMin(width(), height()) - 4.0;
+        const QPointF center(width() / 2.0, height() / 2.0);
+        const QRectF outer(center.x() - side / 2.0,
+                           center.y() - side / 2.0,
+                           side,
+                           side);
+
+        if (isChecked()) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(17, 24, 39));
+            painter.drawEllipse(outer);
+
+            const qreal innerSide = side * 0.42;
+            painter.setBrush(Qt::white);
+            painter.drawEllipse(QRectF(center.x() - innerSide / 2.0,
+                                       center.y() - innerSide / 2.0,
+                                       innerSide,
+                                       innerSide));
+            return;
+        }
+
+        QPen pen(QColor(17, 24, 39));
+        pen.setWidthF(1.2);
+        painter.setPen(pen);
+        painter.setBrush(Qt::white);
+        painter.drawEllipse(outer.adjusted(0.6, 0.6, -0.6, -0.6));
+    }
+};
+
+QRect effectiveDarkBounds(const QImage &image)
+{
+    QRect bounds;
+    for (int y = 0; y < image.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            const QRgb pixel = line[x];
+            if (qAlpha(pixel) < 24) {
+                continue;
+            }
+
+            const int luminance = (qRed(pixel) + qGreen(pixel) + qBlue(pixel)) / 3;
+            if (luminance > 96) {
+                continue;
+            }
+
+            const QRect pointRect(x, y, 1, 1);
+            bounds = bounds.isNull() ? pointRect : bounds.united(pointRect);
+        }
+    }
+    return bounds;
+}
+
+QPixmap makeBinaryChoicePixmap(const QString &iconPath, int targetContentHeight, const QSize &canvasSize)
+{
+    QImage source(iconPath);
+    if (source.isNull()) {
+        return QPixmap();
+    }
+
+    constexpr int DevicePixelRatio = 4;
+    const QSize rasterSize(canvasSize.width() * DevicePixelRatio,
+                           canvasSize.height() * DevicePixelRatio);
+    const int rasterContentHeight = targetContentHeight * DevicePixelRatio;
+
+    source = source.convertToFormat(QImage::Format_ARGB32);
+    const QRect bounds = effectiveDarkBounds(source);
+    if (bounds.isNull()) {
+        QPixmap pixmap = QPixmap::fromImage(source.scaled(rasterSize, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        pixmap.setDevicePixelRatio(DevicePixelRatio);
+        return pixmap;
+    }
+
+    const QImage scaled = source.copy(bounds).scaledToHeight(rasterContentHeight, Qt::SmoothTransformation);
+    QImage canvas(rasterSize, QImage::Format_ARGB32);
+    canvas.fill(Qt::transparent);
+
+    QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter.drawImage(QPoint((canvas.width() - scaled.width()) / 2,
+                             (canvas.height() - scaled.height()) / 2),
+                      scaled);
+
+    QPixmap pixmap = QPixmap::fromImage(canvas);
+    pixmap.setDevicePixelRatio(DevicePixelRatio);
+    return pixmap;
+}
+
 }
 
 bool MainWindow::sendParameterWrite(quint16 paramId, float value)
@@ -66,16 +185,27 @@ bool MainWindow::sendParameterWrite(quint16 paramId, float value)
     return true;
 }
 
-bool MainWindow::readParameterValue(quint16 paramId, float *value)
+bool MainWindow::waitForParameterResponse(quint8 seq,
+                                          quint8 expectedOp,
+                                          int expectedPayloadLen,
+                                          bool expectParamId,
+                                          quint16 paramId,
+                                          float *value,
+                                          quint8 *status,
+                                          int timeoutMs)
 {
-    if (!m_serial || !m_serial->isOpen() || value == nullptr) {
+    if (!m_serial || !m_serial->isOpen()) {
         return false;
     }
 
-    const quint8 seq = m_paramSeq++;
-    const QByteArray frame = VectorLinkProtocol::buildReadParamFrame(paramId, seq);
-
-    auto tryConsumeResponse = [this, seq, paramId, value]() -> bool {
+    auto tryConsumeResponse = [this,
+                               seq,
+                               expectedOp,
+                               expectedPayloadLen,
+                               expectParamId,
+                               paramId,
+                               value,
+                               status]() -> bool {
         while (m_paramRxBuffer.size() >= 10) {
             const int sof = m_paramRxBuffer.indexOf(QByteArray::fromRawData("\xA5\x5A", 2));
             if (sof < 0) {
@@ -105,7 +235,6 @@ bool MainWindow::readParameterValue(quint16 paramId, float *value)
             const quint16 rxCrc = readU16(resp, frameLen - 2);
             if (rxCrc != VectorLinkProtocol::crc16Ccitt(resp.mid(2, 6 + payloadLen))) {
                 qWarning() << "Drop Vector Link PARAM response: CRC mismatch"
-                           << "param" << QString::number(paramId, 16)
                            << "seq" << seq
                            << resp.toHex(' ');
                 continue;
@@ -113,10 +242,9 @@ bool MainWindow::readParameterValue(quint16 paramId, float *value)
             if ((quint8(resp.at(3)) & 0xF0) != (VectorLinkProtocol::FrameTypeParam << 4) ||
                 (quint8(resp.at(3)) & 0x04) == 0 ||
                 quint8(resp.at(4)) != seq ||
-                quint8(resp.at(6)) != VectorLinkProtocol::OpParamReadOneResp ||
-                quint8(resp.at(7)) != 0 ||
-                payloadLen != 6 ||
-                readU16(resp, 8) != paramId) {
+                quint8(resp.at(6)) != expectedOp ||
+                payloadLen != expectedPayloadLen ||
+                (expectParamId && readU16(resp, 8) != paramId)) {
                 qWarning() << "Drop Vector Link frame while reading PARAM"
                            << "wantedParam" << QString::number(paramId, 16)
                            << "wantedSeq" << seq
@@ -129,7 +257,12 @@ bool MainWindow::readParameterValue(quint16 paramId, float *value)
                 continue;
             }
 
-            *value = readFloat32(resp, 10);
+            if (status) {
+                *status = quint8(resp.at(7));
+            }
+            if (value && expectedPayloadLen >= 6) {
+                *value = readFloat32(resp, 10);
+            }
             return true;
         }
 
@@ -143,14 +276,9 @@ bool MainWindow::readParameterValue(quint16 paramId, float *value)
         }
     }
 
-    if (m_serial->write(frame) != frame.size()) {
-        return false;
-    }
-    m_serial->flush();
-
     QElapsedTimer timer;
     timer.start();
-    while (timer.elapsed() < 1200) {
+    while (timer.elapsed() < timeoutMs) {
         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
         if (!m_serial || !m_serial->isOpen()) {
             qWarning() << "PARAM read failed: serial port closed"
@@ -191,8 +319,222 @@ bool MainWindow::readParameterValue(quint16 paramId, float *value)
     return false;
 }
 
+bool MainWindow::readParameterValue(quint16 paramId, float *value)
+{
+    if (!m_serial || !m_serial->isOpen() || value == nullptr) {
+        return false;
+    }
+
+    const quint8 seq = m_paramSeq++;
+    const QByteArray frame = VectorLinkProtocol::buildReadParamFrame(paramId, seq);
+    if (m_serial->write(frame) != frame.size()) {
+        return false;
+    }
+    m_serial->flush();
+
+    quint8 status = 0;
+    if (!waitForParameterResponse(seq,
+                                  VectorLinkProtocol::OpParamReadOneResp,
+                                  6,
+                                  true,
+                                  paramId,
+                                  value,
+                                  &status,
+                                  1200)) {
+        return false;
+    }
+
+    return status == 0;
+}
+
+bool MainWindow::sendParameterWriteConfirmed(quint16 paramId, float value, float *confirmedValue)
+{
+    if (!m_serial || !m_serial->isOpen()) {
+        return false;
+    }
+
+    const quint8 seq = m_paramSeq++;
+    const QByteArray frame = VectorLinkProtocol::buildWriteParamFrame(paramId, value, seq, true);
+    if (m_serial->write(frame) != frame.size()) {
+        return false;
+    }
+    m_serial->flush();
+
+    float responseValue = 0.0f;
+    quint8 status = 0;
+    if (!waitForParameterResponse(seq,
+                                  VectorLinkProtocol::OpParamWriteOneResp,
+                                  6,
+                                  true,
+                                  paramId,
+                                  &responseValue,
+                                  &status,
+                                  1200)) {
+        return false;
+    }
+
+    if (status != 0) {
+        return false;
+    }
+    if (confirmedValue) {
+        *confirmedValue = responseValue;
+    }
+    return true;
+}
+
+bool MainWindow::saveParametersToFlash()
+{
+    if (!m_serial || !m_serial->isOpen()) {
+        return false;
+    }
+
+    const quint8 seq = m_paramSeq++;
+    const QByteArray frame = VectorLinkProtocol::buildSaveParamFrame(seq);
+    if (m_serial->write(frame) != frame.size()) {
+        return false;
+    }
+    m_serial->flush();
+
+    quint8 status = 0;
+    if (!waitForParameterResponse(seq,
+                                  VectorLinkProtocol::OpParamSaveResp,
+                                  0,
+                                  false,
+                                  0,
+                                  nullptr,
+                                  &status,
+                                  1200)) {
+        return false;
+    }
+
+    return status == 0;
+}
+
+void MainWindow::setParameterActionButtonsEnabled(bool enabled)
+{
+    if (m_paramDefaultButton) {
+        m_paramDefaultButton->setEnabled(enabled);
+    }
+    if (m_paramDownloadAllButton) {
+        m_paramDownloadAllButton->setEnabled(enabled);
+    }
+    if (m_paramUploadAllButton) {
+        m_paramUploadAllButton->setEnabled(enabled);
+    }
+}
+
+void MainWindow::registerParameterUiBinding(const QString &key, QObject *owner, std::function<void(double)> writeUiValue)
+{
+    if (key.trimmed().isEmpty() || owner == nullptr || !writeUiValue) {
+        return;
+    }
+
+    ParameterUiBinding binding;
+    binding.key = key.trimmed();
+    binding.owner = owner;
+    binding.writeUiValue = std::move(writeUiValue);
+    m_parameterUiBindings.append(binding);
+}
+
+void MainWindow::syncParameterUiValue(const QString &key, QObject *source, double value)
+{
+    if (m_syncingParameterUi || key.trimmed().isEmpty()) {
+        return;
+    }
+
+    m_syncingParameterUi = true;
+    const QString normalizedKey = key.trimmed();
+    for (const auto &binding : std::as_const(m_parameterUiBindings)) {
+        if (binding.key == normalizedKey && binding.owner != source && binding.writeUiValue) {
+            binding.writeUiValue(value);
+        }
+    }
+    m_syncingParameterUi = false;
+}
+
+void MainWindow::restoreDefaultParameters()
+{
+    for (const auto &binding : std::as_const(m_parameterBindings)) {
+        if (binding.writable && binding.restoreDefault) {
+            binding.restoreDefault();
+        }
+    }
+}
+
+void MainWindow::downloadAllParameters()
+{
+    if (!m_serial || !m_serial->isOpen()) {
+        QMessageBox::warning(this, QString::fromUtf8("设备未连接"), QString::fromUtf8("请先连接设备后再更新参数。"));
+        return;
+    }
+
+    setParameterActionButtonsEnabled(false);
+    for (const auto &binding : std::as_const(m_parameterBindings)) {
+        if (!binding.writable || !binding.readUiValue) {
+            continue;
+        }
+
+        double uiValue = 0.0;
+        if (!binding.readUiValue(&uiValue)) {
+            setParameterActionButtonsEnabled(true);
+            QMessageBox::warning(this, QString::fromUtf8("参数内容不完整"), QString::fromUtf8("请检查参数内容后重试。"));
+            return;
+        }
+
+        float confirmedValue = 0.0f;
+        if (!sendParameterWriteConfirmed(binding.paramId, float(uiValue), &confirmedValue)) {
+            setParameterActionButtonsEnabled(true);
+            QMessageBox::warning(this, QString::fromUtf8("参数更新失败"), QString::fromUtf8("参数更新失败，请检查设备连接后重试。"));
+            return;
+        }
+
+        if (binding.writeUiValue) {
+            binding.writeUiValue(double(confirmedValue));
+        }
+    }
+
+    if (!saveParametersToFlash()) {
+        setParameterActionButtonsEnabled(true);
+        QMessageBox::warning(this, QString::fromUtf8("参数保存失败"), QString::fromUtf8("参数保存失败，请检查设备连接后重试。"));
+        return;
+    }
+
+    setParameterActionButtonsEnabled(true);
+    QMessageBox::information(this, QString::fromUtf8("参数已保存"), QString::fromUtf8("参数已更新并保存。"));
+}
+
+void MainWindow::uploadAllParameters()
+{
+    if (!m_serial || !m_serial->isOpen()) {
+        QMessageBox::warning(this, QString::fromUtf8("设备未连接"), QString::fromUtf8("请先连接设备后再读取参数。"));
+        return;
+    }
+
+    setParameterActionButtonsEnabled(false);
+    for (const auto &binding : std::as_const(m_parameterBindings)) {
+        if (!binding.readable || !binding.writeUiValue) {
+            continue;
+        }
+
+        float readValue = 0.0f;
+        if (!readParameterValue(binding.paramId, &readValue)) {
+            setParameterActionButtonsEnabled(true);
+            QMessageBox::warning(this, QString::fromUtf8("参数读取失败"), QString::fromUtf8("参数读取失败，请检查设备连接后重试。"));
+            return;
+        }
+
+        binding.writeUiValue(double(readValue));
+    }
+
+    setParameterActionButtonsEnabled(true);
+    QMessageBox::information(this, QString::fromUtf8("参数已读取"), QString::fromUtf8("已读取设备当前参数。"));
+}
+
 QWidget *MainWindow::createParameterPanel()
 {
+    m_parameterBindings.clear();
+    m_parameterUiBindings.clear();
+
     struct NumericRow {
         QString name;
         QString unit;
@@ -204,13 +546,15 @@ QWidget *MainWindow::createParameterPanel()
         bool hasRange = false;
         bool allowZero = false;
         int paramId = -1;
+        QString comment;
+        QString syncKey;
     };
-    constexpr int ParamControlWidth = 820;
-    constexpr int ParamControlMinWidth = 180;
+    constexpr int ParamControlWidth = 560;
+    constexpr int ParamControlMinWidth = 140;
     constexpr int ParamActionGap = 4;
     constexpr int ParamActionButtonSize = 24;
-    constexpr int ParamEditorWidth = ParamControlWidth + ParamActionGap + ParamActionButtonSize;
-    constexpr int ParamEditorMinWidth = ParamControlMinWidth + ParamActionGap + ParamActionButtonSize;
+    constexpr int ParamEditorWidth = ParamControlWidth + 2 * ParamActionGap + 2 * ParamActionButtonSize;
+    constexpr int ParamEditorMinWidth = ParamControlMinWidth + 2 * ParamActionGap + 2 * ParamActionButtonSize;
 
     auto *panel = new QWidget;
     panel->setObjectName("parameterPanel");
@@ -222,31 +566,34 @@ QWidget *MainWindow::createParameterPanel()
 
     auto *menuPanel = new QFrame;
     menuPanel->setObjectName("parameterMenuPanel");
-    menuPanel->setMinimumWidth(260);
-    menuPanel->setMaximumWidth(360);
+    menuPanel->setMinimumWidth(190);
+    menuPanel->setMaximumWidth(240);
 
     auto *menuLayout = new QVBoxLayout(menuPanel);
-    menuLayout->setContentsMargins(16, 16, 16, 16);
-    menuLayout->setSpacing(12);
+    menuLayout->setContentsMargins(12, 12, 12, 12);
+    menuLayout->setSpacing(8);
 
-    const QList<QPair<QString, QString>> items = {
-        {"M", "Motor"},
-        {"E", "Encoder"},
-        {"C", "Calibration"},
-        {"I", "Current"},
-        {"V", "Voltage"},
-        {"S", "Speed"},
-        {"T", "Temperature"},
-        {"CAN", "CAN"},
+    const QStringList items = {
+        "Motor",
+        "Encoder",
+        "Calibration",
+        "Current",
+        "Voltage",
+        "Speed",
+        "Temperature",
+        "CAN",
     };
 
     QList<QPushButton *> menuButtons;
+    const QIcon menuIcon(QStringLiteral(":/param_menu_gear.png"));
     for (const auto &item : items) {
-        auto *button = new QPushButton(QString("%1   %2").arg(item.first, item.second));
+        auto *button = new QPushButton(QStringLiteral("    ") + item);
         button->setObjectName("parameterMenuItem");
         button->setCursor(Qt::PointingHandCursor);
-        button->setMinimumHeight(66);
+        button->setMinimumHeight(56);
         button->setFlat(true);
+        button->setIcon(menuIcon);
+        button->setIconSize(QSize(27, 21));
         button->setProperty("active", menuButtons.isEmpty());
         menuLayout->addWidget(button);
         menuButtons.append(button);
@@ -261,16 +608,7 @@ QWidget *MainWindow::createParameterPanel()
     pages->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     auto formatValue = [](double value, int decimals) {
-        QString text = QString::number(value, 'f', decimals);
-        if (decimals > 0) {
-            while (text.contains('.') && text.endsWith('0')) {
-                text.chop(1);
-            }
-            if (text.endsWith('.')) {
-                text.chop(1);
-            }
-        }
-        return text;
+        return QString::number(value, 'f', decimals);
     };
 
     auto makeUploadButton = []() {
@@ -285,7 +623,104 @@ QWidget *MainWindow::createParameterPanel()
         return button;
     };
 
-    auto makeNumericEditor = [this, formatValue, makeUploadButton](const NumericRow &spec) {
+    auto makeExplainButton = [](const QString &comment) {
+        auto *button = new QPushButton;
+        button->setObjectName("paramExplainButton");
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFlat(true);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setFixedSize(ParamActionButtonSize, ParamActionButtonSize);
+        button->setIcon(QIcon(QStringLiteral(":/param_explain.png")));
+        button->setIconSize(QSize(20, 20));
+        button->setToolTip(comment);
+        return button;
+    };
+
+    auto makeBinaryChoiceEditor = [this, makeUploadButton, makeExplainButton](bool defaultEnabled,
+                                                                              const QString &comment,
+                                                                              const QString &syncKey) {
+        auto *editor = new QWidget;
+        editor->setObjectName("paramBinaryChoiceEditor");
+        editor->setFixedHeight(24);
+        editor->setMinimumWidth(ParamEditorMinWidth);
+        editor->setMaximumWidth(ParamEditorWidth);
+        editor->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+
+        auto *layout = new QHBoxLayout(editor);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+
+        auto *choicePanel = new QWidget;
+        choicePanel->setObjectName("paramBinaryChoicePanel");
+        choicePanel->setFixedHeight(24);
+        choicePanel->setMinimumWidth(ParamControlMinWidth);
+        choicePanel->setMaximumWidth(ParamControlWidth);
+        choicePanel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+
+        auto *choiceLayout = new QHBoxLayout(choicePanel);
+        choiceLayout->setContentsMargins(0, 0, 6, 0);
+        choiceLayout->setSpacing(0);
+
+        auto makeChoiceButton = [](const QString &tooltip) {
+            auto *button = new ParameterBinaryDotButton;
+            button->setToolTip(tooltip);
+            return button;
+        };
+        auto makeDecorIcon = [](const QString &iconPath) {
+            auto *icon = new QLabel;
+            icon->setObjectName("paramBinaryChoiceIcon");
+            icon->setFixedSize(20, 20);
+            icon->setAlignment(Qt::AlignCenter);
+            icon->setPixmap(makeBinaryChoicePixmap(iconPath, 14, QSize(20, 20)));
+            icon->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+            return icon;
+        };
+
+        auto *enableButton = makeChoiceButton(QStringLiteral("enable"));
+        auto *disableButton = makeChoiceButton(QStringLiteral("disable"));
+        auto *enableIcon = makeDecorIcon(QStringLiteral(":/debug_correct.png"));
+        auto *disableIcon = makeDecorIcon(QStringLiteral(":/debug_wrong.png"));
+        auto applyChoice = [enableButton, disableButton](double value) {
+            const bool enabled = value >= 0.5;
+            const QSignalBlocker blockEnable(enableButton);
+            const QSignalBlocker blockDisable(disableButton);
+            enableButton->setChecked(enabled);
+            disableButton->setChecked(!enabled);
+            enableButton->clearFocus();
+            disableButton->clearFocus();
+        };
+        applyChoice(defaultEnabled ? 1.0 : 0.0);
+
+        choiceLayout->addWidget(enableButton, 0, Qt::AlignVCenter);
+        choiceLayout->addSpacing(6);
+        choiceLayout->addWidget(enableIcon, 0, Qt::AlignVCenter);
+        choiceLayout->addSpacing(230);
+        choiceLayout->addWidget(disableButton, 0, Qt::AlignVCenter);
+        choiceLayout->addSpacing(6);
+        choiceLayout->addWidget(disableIcon, 0, Qt::AlignVCenter);
+        choiceLayout->addStretch(1);
+
+        registerParameterUiBinding(syncKey, editor, applyChoice);
+        QObject::connect(enableButton, &QAbstractButton::clicked, editor, [this, syncKey, editor, applyChoice]() {
+            applyChoice(1.0);
+            syncParameterUiValue(syncKey, editor, 1.0);
+        });
+        QObject::connect(disableButton, &QAbstractButton::clicked, editor, [this, syncKey, editor, applyChoice]() {
+            applyChoice(0.0);
+            syncParameterUiValue(syncKey, editor, 0.0);
+        });
+
+        auto *uploadButton = makeUploadButton();
+        auto *explainButton = makeExplainButton(comment);
+        layout->addWidget(choicePanel, 1, Qt::AlignVCenter);
+        layout->addSpacing(ParamActionGap);
+        layout->addWidget(uploadButton, 0, Qt::AlignVCenter);
+        layout->addSpacing(ParamActionGap);
+        layout->addWidget(explainButton, 0, Qt::AlignVCenter);
+        return editor;
+    };
+
+    auto makeNumericEditor = [this, formatValue, makeUploadButton, makeExplainButton](const NumericRow &spec) {
         auto *editor = new QWidget;
         editor->setObjectName("paramNumericEditor");
         editor->setFixedHeight(24);
@@ -307,7 +742,10 @@ QWidget *MainWindow::createParameterPanel()
         inputLayout->setContentsMargins(6, 0, 0, 0);
         inputLayout->setSpacing(0);
 
-        auto *input = new QLineEdit(spec.value);
+        bool initialOk = false;
+        const double initialValue = spec.value.toDouble(&initialOk);
+        const QString initialText = initialOk ? formatValue(initialValue, spec.decimals) : spec.value;
+        auto *input = new QLineEdit(initialText);
         input->setObjectName("paramEditInput");
         input->setFrame(false);
         input->setFixedHeight(22);
@@ -339,9 +777,40 @@ QWidget *MainWindow::createParameterPanel()
         QObject::connect(input, &QLineEdit::returnPressed, input, [input]() { input->clearFocus(); });
         resizeInputToText();
 
-        bool initialOk = false;
-        const double initialValue = spec.value.toDouble(&initialOk);
         auto committedValue = std::make_shared<double>(initialOk ? initialValue : std::numeric_limits<double>::quiet_NaN());
+        auto applyValueToUi = [input, spec, formatValue, committedValue, setInputTextAndResize](double value) {
+            const QSignalBlocker blocker(input);
+            if (std::isnan(value)) {
+                setInputTextAndResize(QString());
+                *committedValue = std::numeric_limits<double>::quiet_NaN();
+            } else {
+                setInputTextAndResize(formatValue(value, spec.decimals));
+                *committedValue = value;
+            }
+            input->clearFocus();
+        };
+        auto readCurrentUiValue = [input, spec](double *value) {
+            if (value == nullptr) {
+                return false;
+            }
+
+            bool ok = false;
+            double parsedValue = input->text().toDouble(&ok);
+            if (!ok) {
+                return false;
+            }
+
+            if (spec.hasRange) {
+                if (spec.allowZero && parsedValue == 0.0) {
+                    *value = 0.0;
+                    return true;
+                }
+                parsedValue = qBound(spec.minimum, parsedValue, spec.maximum);
+            }
+
+            *value = parsedValue;
+            return true;
+        };
 
         inputLayout->addWidget(input, 0, Qt::AlignVCenter);
 
@@ -374,7 +843,7 @@ QWidget *MainWindow::createParameterPanel()
         buttonLayout->addWidget(downButton);
         inputLayout->addWidget(buttonColumn, 0, Qt::AlignVCenter);
 
-        auto normalizeAndCommit = [this, input, spec, formatValue, committedValue, setInputTextAndResize]() {
+        auto normalizeAndCommit = [this, input, editor, spec, formatValue, committedValue, setInputTextAndResize]() {
             bool ok = false;
             double value = input->text().toDouble(&ok);
             if (!ok) {
@@ -389,14 +858,20 @@ QWidget *MainWindow::createParameterPanel()
                     value = qBound(spec.minimum, value, spec.maximum);
                     setInputTextAndResize(formatValue(value, spec.decimals));
                 }
+            } else {
+                setInputTextAndResize(formatValue(value, spec.decimals));
             }
 
             bool normalizedOk = false;
             const double normalizedValue = input->text().toDouble(&normalizedOk);
             if (!normalizedOk || spec.paramId < 0 || valuesEqual(*committedValue, normalizedValue)) {
+                if (normalizedOk) {
+                    syncParameterUiValue(spec.syncKey, editor, normalizedValue);
+                }
                 return;
             }
 
+            syncParameterUiValue(spec.syncKey, editor, normalizedValue);
             if (sendParameterWrite(quint16(spec.paramId), float(normalizedValue))) {
                 *committedValue = normalizedValue;
             }
@@ -404,28 +879,43 @@ QWidget *MainWindow::createParameterPanel()
         QObject::connect(input, &QLineEdit::editingFinished, editor, normalizeAndCommit);
 
         auto *uploadButton = makeUploadButton();
+        auto *explainButton = makeExplainButton(spec.comment);
+        registerParameterUiBinding(spec.syncKey, editor, applyValueToUi);
         if (spec.paramId >= 0) {
             QObject::connect(uploadButton, &QPushButton::clicked, editor,
-                             [this, input, spec, formatValue, committedValue, setInputTextAndResize]() {
+                             [this, spec, editor, applyValueToUi]() {
                                  float readValue = 0.0f;
                                  if (!readParameterValue(quint16(spec.paramId), &readValue)) {
                                      return;
                                  }
-                                 const QString text = formatValue(double(readValue), spec.decimals);
-                                 const QSignalBlocker blocker(input);
-                                 setInputTextAndResize(text);
-                                 bool ok = false;
-                                 const double committed = text.toDouble(&ok);
-                                 if (ok) {
-                                     *committedValue = committed;
-                                 }
-                                 input->clearFocus();
+                                 applyValueToUi(double(readValue));
+                                 syncParameterUiValue(spec.syncKey, editor, double(readValue));
                              });
+
+            ParameterBinding binding;
+            binding.paramId = quint16(spec.paramId);
+            binding.writable = true;
+            binding.readable = true;
+            binding.readUiValue = readCurrentUiValue;
+            binding.writeUiValue = [this, spec, editor, applyValueToUi](double value) {
+                applyValueToUi(value);
+                syncParameterUiValue(spec.syncKey, editor, value);
+            };
+            binding.restoreDefault = [this, spec, editor, applyValueToUi, initialOk, initialValue]() {
+                const double value = initialOk ? initialValue : std::numeric_limits<double>::quiet_NaN();
+                applyValueToUi(value);
+                if (initialOk) {
+                    syncParameterUiValue(spec.syncKey, editor, value);
+                }
+            };
+            m_parameterBindings.append(binding);
         }
 
         layout->addWidget(inputFrame, 1, Qt::AlignVCenter);
         layout->addSpacing(ParamActionGap);
         layout->addWidget(uploadButton, 0, Qt::AlignVCenter);
+        layout->addSpacing(ParamActionGap);
+        layout->addWidget(explainButton, 0, Qt::AlignVCenter);
 
         if (spec.hasRange && spec.step > 0.0) {
             auto adjustValue = [input, spec, formatValue, setInputTextAndResize](int direction) {
@@ -463,9 +953,11 @@ QWidget *MainWindow::createParameterPanel()
         return editor;
     };
 
-    auto makeCombo = [this, makeUploadButton](const QStringList &items,
+    auto makeCombo = [this, makeUploadButton, makeExplainButton](const QStringList &items,
                                               int paramId = -1,
-                                              const QList<double> &values = {}) {
+                                              const QList<double> &values = {},
+                                              const QString &comment = {},
+                                              const QString &syncKey = {}) {
         auto *editor = new QWidget;
         editor->setObjectName("paramComboEditor");
         editor->setFixedHeight(24);
@@ -489,48 +981,84 @@ QWidget *MainWindow::createParameterPanel()
         }
         auto committedValue = std::make_shared<double>(
             combo->count() > 0 ? combo->currentData().toDouble() : std::numeric_limits<double>::quiet_NaN());
+        const double defaultValue = *committedValue;
+        auto applyComboValue = [combo, committedValue](double value) {
+            for (int index = 0; index < combo->count(); ++index) {
+                const double itemValue = combo->itemData(index).toDouble();
+                if (valuesEqual(itemValue, value)) {
+                    const QSignalBlocker blocker(combo);
+                    combo->setCurrentIndex(index);
+                    *committedValue = itemValue;
+                    break;
+                }
+            }
+            combo->clearFocus();
+        };
+        auto readComboValue = [combo](double *value) {
+            if (value == nullptr || combo->currentIndex() < 0) {
+                return false;
+            }
+            *value = combo->currentData().toDouble();
+            return true;
+        };
         if (paramId >= 0) {
             QObject::connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), editor,
-                             [this, combo, paramId, committedValue](int index) {
+                             [this, combo, paramId, syncKey, editor, committedValue](int index) {
                                  if (index < 0) {
                                      return;
                                  }
                                  const double value = combo->itemData(index).toDouble();
                                  if (valuesEqual(*committedValue, value)) {
+                                     syncParameterUiValue(syncKey, editor, value);
                                      return;
                                  }
+                                 syncParameterUiValue(syncKey, editor, value);
                                  if (sendParameterWrite(quint16(paramId), float(value))) {
                                      *committedValue = value;
                                  }
                              });
         }
         auto *uploadButton = makeUploadButton();
+        auto *explainButton = makeExplainButton(comment);
+        registerParameterUiBinding(syncKey, editor, applyComboValue);
         if (paramId >= 0) {
             QObject::connect(uploadButton, &QPushButton::clicked, editor,
-                             [this, combo, paramId, committedValue]() {
+                             [this, paramId, syncKey, editor, applyComboValue]() {
                                  float readValue = 0.0f;
                                  if (!readParameterValue(quint16(paramId), &readValue)) {
                                      return;
                                  }
-                                 for (int index = 0; index < combo->count(); ++index) {
-                                     const double itemValue = combo->itemData(index).toDouble();
-                                     if (valuesEqual(itemValue, double(readValue))) {
-                                         const QSignalBlocker blocker(combo);
-                                         combo->setCurrentIndex(index);
-                                         *committedValue = itemValue;
-                                         break;
-                                     }
-                                 }
+                                 applyComboValue(double(readValue));
+                                 syncParameterUiValue(syncKey, editor, double(readValue));
                              });
+
+            ParameterBinding binding;
+            binding.paramId = quint16(paramId);
+            binding.writable = true;
+            binding.readable = true;
+            binding.readUiValue = readComboValue;
+            binding.writeUiValue = [this, syncKey, editor, applyComboValue](double value) {
+                applyComboValue(value);
+                syncParameterUiValue(syncKey, editor, value);
+            };
+            binding.restoreDefault = [this, syncKey, editor, applyComboValue, defaultValue]() {
+                applyComboValue(defaultValue);
+                syncParameterUiValue(syncKey, editor, defaultValue);
+            };
+            m_parameterBindings.append(binding);
         }
 
         layout->addWidget(combo, 1, Qt::AlignVCenter);
         layout->addSpacing(ParamActionGap);
         layout->addWidget(uploadButton, 0, Qt::AlignVCenter);
+        layout->addSpacing(ParamActionGap);
+        layout->addWidget(explainButton, 0, Qt::AlignVCenter);
         return editor;
     };
 
-    auto makeFixedValue = [this, makeUploadButton](const QString &value, int paramId = -1) {
+    auto makeFixedValue = [this, makeUploadButton, makeExplainButton](const QString &value,
+                                                                      const QString &comment = {},
+                                                                      int paramId = -1) {
         auto *editor = new QWidget;
         editor->setObjectName("paramFixedEditor");
         editor->setFixedHeight(24);
@@ -550,6 +1078,7 @@ QWidget *MainWindow::createParameterPanel()
         label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
         auto *uploadButton = makeUploadButton();
+        auto *explainButton = makeExplainButton(comment);
         if (paramId >= 0) {
             QObject::connect(uploadButton, &QPushButton::clicked, editor,
                              [this, label, value, paramId]() {
@@ -565,6 +1094,8 @@ QWidget *MainWindow::createParameterPanel()
         layout->addWidget(label, 1, Qt::AlignVCenter);
         layout->addSpacing(ParamActionGap);
         layout->addWidget(uploadButton, 0, Qt::AlignVCenter);
+        layout->addSpacing(ParamActionGap);
+        layout->addWidget(explainButton, 0, Qt::AlignVCenter);
         return editor;
     };
 
@@ -572,7 +1103,7 @@ QWidget *MainWindow::createParameterPanel()
         auto *editor = new QWidget;
         editor->setFocusPolicy(Qt::ClickFocus);
         auto *editorLayout = new QGridLayout(editor);
-        editorLayout->setContentsMargins(28, 22, 28, 22);
+        editorLayout->setContentsMargins(18, 22, 18, 22);
         editorLayout->setHorizontalSpacing(10);
         editorLayout->setVerticalSpacing(6);
 
@@ -593,12 +1124,47 @@ QWidget *MainWindow::createParameterPanel()
         return editor;
     };
 
+    auto numericRow = [](const QString &name, const QString &unit, const QString &value, const QString &comment, int decimals = 0) {
+        NumericRow row;
+        row.name = name;
+        row.unit = unit;
+        row.value = value;
+        row.comment = comment;
+        row.decimals = decimals;
+        row.syncKey = name;
+        return row;
+    };
+
+    auto rangedRow = [](const QString &name,
+                        const QString &unit,
+                        const QString &value,
+                        double minimum,
+                        double maximum,
+                        double step,
+                        int decimals,
+                        bool allowZero,
+                        const QString &comment) {
+        NumericRow row;
+        row.name = name;
+        row.unit = unit;
+        row.value = value;
+        row.minimum = minimum;
+        row.maximum = maximum;
+        row.step = step;
+        row.decimals = decimals;
+        row.hasRange = true;
+        row.allowZero = allowZero;
+        row.comment = comment;
+        row.syncKey = name;
+        return row;
+    };
+
     pages->addWidget(makeEditorPage({
-        {"极对数", "", "7"},
-        {"相电阻", "mΩ", ""},
-        {"d轴电感", "μH", ""},
-        {"q轴电感", "μH", ""},
-        {"磁链", "mWb", ""},
+        numericRow("pole pairs", "", "7", QStringLiteral("电机极对数")),
+        numericRow("phase resistance", "mΩ", "0", QStringLiteral("电机相电阻"), 1),
+        numericRow("d axis inductance", "μH", "0", QStringLiteral("电机d轴电感"), 1),
+        numericRow("q axis inductance", "μH", "0", QStringLiteral("电机q轴电感"), 1),
+        numericRow("flux", "mWb", "0", QStringLiteral("电机永磁体磁链"), 1),
     }, 0x0100));
 
     auto makeEncoderGroup = [&](const QString &title, bool onBoard) {
@@ -635,18 +1201,46 @@ QWidget *MainWindow::createParameterPanel()
             grid->addWidget(label, row, 0, Qt::AlignVCenter);
         };
 
-        addLabel("型号", 0);
+        addLabel("encoder enable", 0);
+        grid->addWidget(makeBinaryChoiceEditor(!onBoard,
+                                               onBoard ? QStringLiteral("板载编码器使能") : QStringLiteral("外置编码器使能"),
+                                               onBoard ? QStringLiteral("On Board encoder enable") : QStringLiteral("External encoder enable")),
+                        0,
+                        1,
+                        Qt::AlignVCenter);
+
+        addLabel("type", 1);
         if (onBoard) {
-            grid->addWidget(makeFixedValue("TLE5012B 15bit", 0x0200), 0, 1, Qt::AlignVCenter);
+            grid->addWidget(makeFixedValue("TLE5012B 15bit", QStringLiteral("板载编码器型号")), 1, 1, Qt::AlignVCenter);
         } else {
-            grid->addWidget(makeCombo({"TLE5012B 15bit", "MT6816 14bit", "MT6701 14bit"}, 0x0210, {0.0, 1.0, 2.0}), 0, 1, Qt::AlignVCenter);
+            grid->addWidget(makeCombo({"TLE5012B 15bit", "MT6816 14bit", "MT6701 14bit"},
+                                      0x0210,
+                                      {0.0, 1.0, 2.0},
+                                      QStringLiteral("外置编码器型号"),
+                                      QStringLiteral("External type")),
+                            1,
+                            1,
+                            Qt::AlignVCenter);
         }
 
-        addLabel("方向", 1);
-        grid->addWidget(makeCombo({"1", "-1"}, onBoard ? 0x0201 : 0x0211, {1.0, -1.0}), 1, 1, Qt::AlignVCenter);
+        addLabel("direction", 2);
+        grid->addWidget(makeCombo({"1", "-1"},
+                                  onBoard ? 0x0201 : 0x0211,
+                                  {1.0, -1.0},
+                                  onBoard ? QStringLiteral("板载编码器方向") : QStringLiteral("外置编码器方向"),
+                                  onBoard ? QStringLiteral("On Board direction") : QStringLiteral("External direction")),
+                        2,
+                        1,
+                        Qt::AlignVCenter);
 
-        addLabel("偏移", 2);
-        grid->addWidget(makeNumericEditor({"偏移", "", "0", 0.0, 0.0, 0.0, 0, false, false, onBoard ? 0x0202 : 0x0212}), 2, 1, Qt::AlignVCenter);
+        addLabel("offset", 3);
+        NumericRow offsetRow = numericRow("offset",
+                                          "",
+                                          "0",
+                                          onBoard ? QStringLiteral("板载编码器偏移") : QStringLiteral("外置编码器偏移"));
+        offsetRow.paramId = onBoard ? 0x0202 : 0x0212;
+        offsetRow.syncKey = onBoard ? QStringLiteral("On Board offset") : QStringLiteral("External offset");
+        grid->addWidget(makeNumericEditor(offsetRow), 3, 1, Qt::AlignVCenter);
 
         grid->setColumnStretch(1, 1);
         groupLayout->addLayout(grid);
@@ -665,28 +1259,28 @@ QWidget *MainWindow::createParameterPanel()
     pages->addWidget(encoderEditor);
 
     pages->addWidget(makeEditorPage({
-        {"校准电流", "A", "5", 1.0, 30.0, 1.0, 0, true, false},
-        {"最大相电阻容限", "mΩ", "500", 200.0, 5000.0, 10.0, 0, true, false},
-        {"最大相电感容限", "mH", "2", 1.0, 10.0, 0.1, 1, true, false},
+        rangedRow("calib current", "A", "5", 1.0, 30.0, 1.0, 1, false, QStringLiteral("辨识和校准模式下的电流")),
+        rangedRow("max phase resistance", "mΩ", "500", 200.0, 5000.0, 10.0, 1, false, QStringLiteral("最大相电阻容限")),
+        rangedRow("max phase inductance", "mH", "2", 1.0, 10.0, 0.1, 1, false, QStringLiteral("最大相电感容限")),
     }, 0x0300));
 
     pages->addWidget(makeEditorPage({
-        {"A相偏移", "", ""},
-        {"B相偏移", "", ""},
-        {"C相偏移", "", ""},
-        {"输出电流限制", "A", "5", 0.5, 50.0, 0.1, 1, true, false},
-        {"最大相电流", "A", "10", 5.0, 75.0, 1.0, 0, true, false},
+        numericRow("current offset A", "", "2048", QStringLiteral("A相电流采样零偏")),
+        numericRow("current offset B", "", "2048", QStringLiteral("B相电流采样零偏")),
+        numericRow("current offset C", "", "2048", QStringLiteral("C相电流采样零偏")),
+        rangedRow("current output limit", "A", "5", 0.5, 50.0, 0.1, 1, false, QStringLiteral("电流输出限制")),
+        rangedRow("max phase current", "A", "10", 5.0, 75.0, 1.0, 1, false, QStringLiteral("最大相电流容限")),
     }, 0x0400));
     pages->addWidget(makeEditorPage({
-        {"最小供电电压", "V", "13", 10.0, 16.0, 0.1, 1, true, false},
-        {"最大供电电压", "V", "30", 28.0, 32.0, 0.1, 1, true, false},
+        rangedRow("min dc input", "V", "13", 10.0, 16.0, 0.1, 1, false, QStringLiteral("最小母线电压容限")),
+        rangedRow("max dc input", "V", "30", 28.0, 32.0, 0.1, 1, false, QStringLiteral("最大母线电压容限")),
     }, 0x0500));
     pages->addWidget(makeEditorPage({
-        {"转速限制", "Turns/s", "50", 0.0, 400.0, 1.0, 0, true, false},
-        {"最大转速", "Turns/s", "300", 200.0, 400.0, 1.0, 0, true, false},
+        rangedRow("speed output limit", "Turns/s", "10", 0.0, 400.0, 1.0, 1, false, QStringLiteral("转速输出限制")),
+        rangedRow("max speed", "Turns/s", "300", 200.0, 400.0, 1.0, 1, false, QStringLiteral("最大转速容限")),
     }, 0x0600));
     pages->addWidget(makeEditorPage({
-        {"最高允许温度", "℃", "90", 60.0, 120.0, 1.0, 0, true, false},
+        rangedRow("max temperature", "℃", "90", 60.0, 120.0, 1.0, 1, false, QStringLiteral("最大温度容限")),
     }, 0x0700));
 
     auto *canEditor = new QWidget;
@@ -696,26 +1290,32 @@ QWidget *MainWindow::createParameterPanel()
     canLayout->setHorizontalSpacing(10);
     canLayout->setVerticalSpacing(6);
 
-    auto *nodeIdLabel = new QLabel("节点ID");
+    auto *nodeIdLabel = new QLabel("node ID");
     nodeIdLabel->setObjectName("paramEditLabel");
     nodeIdLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     canLayout->addWidget(nodeIdLabel, 0, 0, Qt::AlignVCenter);
-    canLayout->addWidget(makeNumericEditor({"节点ID", "", "0", 0.0, 7.0, 1.0, 0, true, false, 0x0800}), 0, 1, Qt::AlignVCenter);
+    NumericRow nodeIdRow = rangedRow("node ID", "", "0", 0.0, 7.0, 1.0, 0, false, QStringLiteral("CAN节点ID"));
+    nodeIdRow.paramId = 0x0800;
+    canLayout->addWidget(makeNumericEditor(nodeIdRow), 0, 1, Qt::AlignVCenter);
 
-    auto *baudLabel = new QLabel("波特率");
+    auto *baudLabel = new QLabel("baudrate");
     baudLabel->setObjectName("paramEditLabel");
     baudLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     canLayout->addWidget(baudLabel, 1, 0, Qt::AlignVCenter);
     canLayout->addWidget(makeCombo({"100kbps", "125kbps", "200kbps", "250kbps", "500kbps", "1000kbps", "2000kbps", "2500kbps", "5000kbps"},
                                    0x0801,
-                                   {100.0, 125.0, 200.0, 250.0, 500.0, 1000.0, 2000.0, 2500.0, 5000.0}),
+                                   {100.0, 125.0, 200.0, 250.0, 500.0, 1000.0, 2000.0, 2500.0, 5000.0},
+                                   QStringLiteral("CAN波特率"),
+                                   QStringLiteral("baudrate")),
                          1, 1, Qt::AlignVCenter);
 
-    auto *timeoutLabel = new QLabel("超时保护");
+    auto *timeoutLabel = new QLabel("timeout");
     timeoutLabel->setObjectName("paramEditLabel");
     timeoutLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     canLayout->addWidget(timeoutLabel, 2, 0, Qt::AlignVCenter);
-    canLayout->addWidget(makeNumericEditor({"超时保护", "ms", "0", 50.0, 1000.0, 1.0, 0, true, true, 0x0802}), 2, 1, Qt::AlignVCenter);
+    NumericRow timeoutRow = rangedRow("timeout", "ms", "0", 50.0, 1000.0, 1.0, 0, true, QStringLiteral("CAN通信超时保护时间"));
+    timeoutRow.paramId = 0x0802;
+    canLayout->addWidget(makeNumericEditor(timeoutRow), 2, 1, Qt::AlignVCenter);
 
     canLayout->setColumnStretch(1, 1);
     canLayout->setRowStretch(3, 1);

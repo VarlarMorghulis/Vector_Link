@@ -64,7 +64,7 @@ QByteArray buildFrame(quint8 frameType,
     return frame;
 }
 
-QByteArray buildWriteParamFrame(quint16 paramId, float value, quint8 seq)
+QByteArray buildWriteParamFrame(quint16 paramId, float value, quint8 seq, bool ackReq)
 {
     QByteArray payload;
     payload.reserve(6);
@@ -75,7 +75,7 @@ QByteArray buildWriteParamFrame(quint16 paramId, float value, quint8 seq)
     std::memcpy(&raw, &value, sizeof(raw));
     appendU32(&payload, raw);
 
-    return buildFrame(FrameTypeParam, OpParamWriteOne, payload, false, seq);
+    return buildFrame(FrameTypeParam, OpParamWriteOne, payload, ackReq, seq);
 }
 
 QByteArray buildReadParamFrame(quint16 paramId, quint8 seq)
@@ -84,6 +84,11 @@ QByteArray buildReadParamFrame(quint16 paramId, quint8 seq)
     payload.reserve(2);
     appendU16(&payload, paramId);
     return buildFrame(FrameTypeParam, OpParamReadOne, payload, false, seq);
+}
+
+QByteArray buildSaveParamFrame(quint8 seq)
+{
+    return buildFrame(FrameTypeParam, OpParamSave, QByteArray(), true, seq);
 }
 
 } // namespace VectorLinkProtocol
