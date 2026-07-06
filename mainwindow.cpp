@@ -20,10 +20,6 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
-#ifdef Q_OS_WIN
-#include <windows.h>
-#endif
-
 namespace {
 constexpr int DefaultWindowWidth = 960;
 constexpr int DefaultWindowHeight = 720;
@@ -138,35 +134,6 @@ QIcon makeParamActionResourceIcon(const QString &stem)
     return icon;
 }
 
-#ifdef Q_OS_WIN
-void applyWindowsIcons(WId windowId)
-{
-    auto *instance = GetModuleHandleW(nullptr);
-    const auto smallSize = GetSystemMetrics(SM_CXSMICON);
-    const auto bigSize = GetSystemMetrics(SM_CXICON);
-
-    auto *smallIcon = static_cast<HICON>(LoadImageW(instance,
-                                                    MAKEINTRESOURCEW(101),
-                                                    IMAGE_ICON,
-                                                    smallSize,
-                                                    smallSize,
-                                                    LR_DEFAULTCOLOR));
-    auto *bigIcon = static_cast<HICON>(LoadImageW(instance,
-                                                  MAKEINTRESOURCEW(102),
-                                                  IMAGE_ICON,
-                                                  bigSize,
-                                                  bigSize,
-                                                  LR_DEFAULTCOLOR));
-
-    auto hwnd = reinterpret_cast<HWND>(windowId);
-    if (smallIcon) {
-        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
-    }
-    if (bigIcon) {
-        SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
-    }
-}
-#endif
 }
 
 QWidget *MainWindow::createParameterActionPanel()
@@ -215,7 +182,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_portScanTimer(new QTimer(this))
 {
     setWindowTitle("Vector Link");
-    setWindowIcon(QIcon(":/app_black.png"));
+    setWindowIcon(QIcon(":/app_white.png"));
     resize(DefaultWindowWidth, DefaultWindowHeight);
     setMinimumSize(760, 620);
 
@@ -227,7 +194,7 @@ MainWindow::MainWindow(QWidget *parent)
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    auto *topReserve = new QFrame;
+    auto *topReserve = new QFrame(central);
     m_topReserve = topReserve;
     topReserve->setObjectName("topReserve");
     topReserve->setFixedHeight(38);
@@ -250,24 +217,27 @@ MainWindow::MainWindow(QWidget *parent)
     m_paramActionPanel->raise();
     root->addWidget(topReserve);
 
-    auto *content = new QWidget;
+    auto *content = new QWidget(central);
     auto *contentLayout = new QHBoxLayout(content);
     contentLayout->setContentsMargins(0, 0, 0, 0);
     contentLayout->setSpacing(0);
 
     contentLayout->addWidget(createRail());
 
-    auto *workArea = new QWidget;
+    auto *workArea = new QWidget(content);
     m_workArea = workArea;
     workArea->installEventFilter(this);
     auto *workLayout = new QHBoxLayout(workArea);
     workLayout->setContentsMargins(12, 12, 12, 12);
     workLayout->setSpacing(12);
-    m_leftPanel = createLeftPanel();
-    m_plotPanel = createPlotPanel();
+    m_leftPanel = new QWidget(workArea);
+    m_leftPanel->setObjectName("leftPanelPlaceholder");
+    m_plotPanel = new QWidget(workArea);
+    m_plotPanel->setObjectName("plotPanelPlaceholder");
     m_firmwarePanel = createFirmwarePanel();
-    m_emptyPanel = new QWidget;
-    m_parameterPanel = createParameterPanel();
+    m_emptyPanel = new QWidget(workArea);
+    m_parameterPanel = new QWidget(workArea);
+    m_parameterPanel->setObjectName("parameterPanelPlaceholder");
     workLayout->addWidget(m_leftPanel, 1);
     workLayout->addWidget(m_plotPanel, 2);
     workLayout->addWidget(m_firmwarePanel, 1);
@@ -387,13 +357,6 @@ void MainWindow::showEvent(QShowEvent *event)
     QMainWindow::showEvent(event);
     positionParameterActionPanel();
     QTimer::singleShot(0, this, &MainWindow::positionParameterActionPanel);
-
-#ifdef Q_OS_WIN
-    if (!m_windowsIconsApplied) {
-        m_windowsIconsApplied = true;
-        applyWindowsIcons(winId());
-    }
-#endif
 }
 
 QString MainWindow::topDisplayModeText(DebugDisplayMode mode)
@@ -448,7 +411,7 @@ QString MainWindow::topFaultText(DebugFault fault)
 
 QWidget *MainWindow::createTopStatusPanel()
 {
-    auto *panel = new QWidget;
+    auto *panel = new QWidget(m_topReserve);
     panel->setObjectName("topStatusPanel");
     panel->setAttribute(Qt::WA_StyledBackground, true);
     panel->setFixedHeight(30);
@@ -457,8 +420,8 @@ QWidget *MainWindow::createTopStatusPanel()
     layout->setContentsMargins(4, 0, 4, 0);
     layout->setSpacing(4);
 
-    auto makeCaptionIcon = [](const QString &iconPath, const QString &tooltip) {
-        auto *label = new QLabel;
+    auto makeCaptionIcon = [panel](const QString &iconPath, const QString &tooltip) {
+        auto *label = new QLabel(panel);
         label->setObjectName("topStatusIconCaption");
         label->setAlignment(Qt::AlignCenter);
         label->setFixedSize(20, 24);
@@ -467,8 +430,8 @@ QWidget *MainWindow::createTopStatusPanel()
         return label;
     };
 
-    auto makeValue = [](int width) {
-        auto *label = new QLabel;
+    auto makeValue = [panel](int width) {
+        auto *label = new QLabel(panel);
         label->setObjectName("topStatusValue");
         label->setAttribute(Qt::WA_StyledBackground, true);
         label->setAlignment(Qt::AlignCenter);

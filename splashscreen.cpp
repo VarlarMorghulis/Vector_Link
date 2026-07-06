@@ -6,7 +6,6 @@
 #include <QPainterPath>
 #include <QPropertyAnimation>
 #include <QScreen>
-#include <QSequentialAnimationGroup>
 
 namespace {
 constexpr int SplashWidth = 430;
@@ -18,7 +17,7 @@ SplashScreen::SplashScreen(QWidget *parent)
     : QWidget(parent)
     , m_logo(QPixmap(":/motor_logo.png"))
 {
-    setWindowFlags(Qt::FramelessWindowHint | Qt::SplashScreen);
+    setWindowFlags(Qt::FramelessWindowHint | Qt::SplashScreen | Qt::WindowStaysOnTopHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_ShowWithoutActivating);
     setFixedSize(SplashWidth, SplashHeight);
@@ -44,29 +43,29 @@ void SplashScreen::start()
     fadeIn->setEndValue(1.0);
     fadeIn->setEasingCurve(QEasingCurve::OutCubic);
 
-    auto *hold = new QPropertyAnimation(m_opacityEffect, "opacity");
-    hold->setDuration(1050);
-    hold->setStartValue(1.0);
-    hold->setEndValue(1.0);
+    fadeIn->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void SplashScreen::finish()
+{
+    if (m_finishing) {
+        return;
+    }
+    m_finishing = true;
 
     auto *fadeOut = new QPropertyAnimation(m_opacityEffect, "opacity");
     fadeOut->setDuration(360);
-    fadeOut->setStartValue(1.0);
+    fadeOut->setStartValue(m_opacityEffect->opacity());
     fadeOut->setEndValue(0.0);
     fadeOut->setEasingCurve(QEasingCurve::InCubic);
 
-    auto *sequence = new QSequentialAnimationGroup(this);
-    sequence->addAnimation(fadeIn);
-    sequence->addAnimation(hold);
-    sequence->addAnimation(fadeOut);
-
-    connect(sequence, &QSequentialAnimationGroup::finished, this, [this]() {
+    connect(fadeOut, &QPropertyAnimation::finished, this, [this]() {
         hide();
         emit finished();
         deleteLater();
     });
 
-    sequence->start(QAbstractAnimation::DeleteWhenStopped);
+    fadeOut->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
 void SplashScreen::paintEvent(QPaintEvent *event)
@@ -80,12 +79,12 @@ void SplashScreen::paintEvent(QPaintEvent *event)
     const QRectF card = rect().adjusted(10, 10, -10, -10);
     QPainterPath shadowPath;
     shadowPath.addRoundedRect(card.translated(0, 8), 26, 26);
-    painter.fillPath(shadowPath, QColor(15, 23, 42, 28));
+    painter.fillPath(shadowPath, QColor(15, 23, 42, 34));
 
     QPainterPath cardPath;
     cardPath.addRoundedRect(card, 26, 26);
-    painter.fillPath(cardPath, QColor(255, 255, 255, 226));
-    painter.setPen(QPen(QColor(255, 255, 255, 190), 1));
+    painter.fillPath(cardPath, QColor(255, 255, 255, 250));
+    painter.setPen(QPen(QColor(255, 255, 255, 235), 1));
     painter.drawPath(cardPath);
 
     const QSize logoSize(132, 132);

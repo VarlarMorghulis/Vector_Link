@@ -4,6 +4,7 @@
 #include <QGridLayout>
 #include <QIODevice>
 #include <QMessageBox>
+#include <QSignalBlocker>
 #include <QSerialPortInfo>
 #include <QTimer>
 
@@ -11,9 +12,9 @@ namespace {
 constexpr quint16 Stm32VendorId = 0x0483;
 constexpr quint16 Stm32CdcProductId = 0x5740;
 
-QFrame *makeCard()
+QFrame *makeCard(QWidget *parent = nullptr)
 {
-    auto *card = new QFrame;
+    auto *card = new QFrame(parent);
     card->setObjectName("card");
     card->setFrameShape(QFrame::NoFrame);
     return card;
@@ -21,19 +22,19 @@ QFrame *makeCard()
 }
 QWidget *MainWindow::createSerialPanel()
 {
-    auto *card = makeCard();
+    auto *card = makeCard(m_topReserve);
     card->setObjectName("serialPanel");
     auto *layout = new QGridLayout(card);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setHorizontalSpacing(8);
     layout->setVerticalSpacing(8);
 
-    m_portCombo = new QComboBox;
+    m_portCombo = new QComboBox(card);
     m_portCombo->setMinimumWidth(160);
     m_portCombo->setMaximumWidth(180);
     m_portCombo->setMinimumHeight(22);
     m_portCombo->setMaximumHeight(22);
-    m_connectButton = new QPushButton;
+    m_connectButton = new QPushButton(card);
     m_connectButton->setProperty("iconConnect", true);
     m_connectButton->setCursor(Qt::PointingHandCursor);
     m_connectButton->setFlat(true);
@@ -53,7 +54,8 @@ QWidget *MainWindow::createSerialPanel()
 void MainWindow::refreshPorts()
 {
     const QString current = m_portCombo ? m_portCombo->currentData().toString() : QString();
-    m_portCombo->clear();
+    QStringList texts;
+    QStringList data;
 
     const auto ports = QSerialPortInfo::availablePorts();
     for (const auto &port : ports) {
@@ -65,19 +67,41 @@ void MainWindow::refreshPorts()
         }
 
         QString text = "Vector-" + port.portName().toUpper();
-        m_portCombo->addItem(text, port.portName());
+        texts.append(text);
+        data.append(port.portName());
     }
 
-    if (m_portCombo->count() == 0) {
+    if (texts.isEmpty()) {
         if (m_serial->isOpen()) {
             handleUnexpectedSerialDisconnect();
         }
-        m_portCombo->addItem("No device detected", QString());
+        texts.append("No device detected");
+        data.append(QString());
     }
 
-    const int index = m_portCombo->findData(current);
-    if (index >= 0) {
-        m_portCombo->setCurrentIndex(index);
+    bool changed = (m_portCombo->count() != texts.size());
+    if (!changed) {
+        for (int i = 0; i < texts.size(); ++i) {
+            if (m_portCombo->itemText(i) != texts.at(i) ||
+                m_portCombo->itemData(i).toString() != data.at(i)) {
+                changed = true;
+                break;
+            }
+        }
+    }
+
+    if (changed) {
+        m_portCombo->hidePopup();
+        const QSignalBlocker blocker(m_portCombo);
+        m_portCombo->clear();
+        for (int i = 0; i < texts.size(); ++i) {
+            m_portCombo->addItem(texts.at(i), data.at(i));
+        }
+
+        const int index = m_portCombo->findData(current);
+        if (index >= 0) {
+            m_portCombo->setCurrentIndex(index);
+        }
     }
 
     m_connectButton->setEnabled(!m_serial->isOpen() && !m_portCombo->currentData().toString().isEmpty());
@@ -152,7 +176,7 @@ void MainWindow::handleSerialError(QSerialPort::SerialPortError error)
 void MainWindow::updateSerialState(bool connected)
 {
     m_connectButton->setIcon(connected ? m_connectIconOn : m_connectIconOff);
-    m_connectButton->setEnabled(connected || m_portCombo->count() > 0);
+    m_connectButton->setEnabled(connected || !m_portCombo->currentData().toString().isEmpty());
     m_portCombo->setEnabled(!connected);
 }
 

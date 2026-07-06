@@ -1,13 +1,122 @@
 #include "mainwindow.h"
 
 #include <QApplication>
+#include <QCoreApplication>
+#include <QEventLoop>
 #include <QFrame>
+#include <QLayout>
 #include <QPushButton>
+#include <QScreen>
 #include <QStyle>
+#include <QTimer>
 #include <QVBoxLayout>
+
+#ifdef Q_OS_WIN
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <thread>
+#include <windows.h>
+
+namespace {
+class StartupPopupSuppressor
+{
+public:
+    StartupPopupSuppressor()
+        : m_running(true)
+        , m_thread([this]() { run(); })
+    {
+    }
+
+    ~StartupPopupSuppressor()
+    {
+        m_running = false;
+        if (m_thread.joinable()) {
+            m_thread.join();
+        }
+    }
+
+private:
+    static BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lParam)
+    {
+        auto *self = reinterpret_cast<StartupPopupSuppressor *>(lParam);
+        DWORD processId = 0;
+        GetWindowThreadProcessId(hwnd, &processId);
+        if (processId != GetCurrentProcessId() || !IsWindowVisible(hwnd)) {
+            return TRUE;
+        }
+
+        wchar_t className[128] = {};
+        GetClassNameW(hwnd, className, 128);
+        if (wcsstr(className, L"QWindowIcon") == nullptr) {
+            return TRUE;
+        }
+
+        RECT rect = {};
+        if (!GetWindowRect(hwnd, &rect)) {
+            return TRUE;
+        }
+
+        const int width = rect.right - rect.left;
+        const int height = rect.bottom - rect.top;
+        if (width > 0 && width <= 320 && height > 0 && height <= 240) {
+            SetWindowPos(hwnd,
+                         nullptr,
+                         -20000,
+                         -20000,
+                         0,
+                         0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        return TRUE;
+    }
+
+    void run()
+    {
+        while (m_running) {
+            EnumWindows(enumWindowsProc, reinterpret_cast<LPARAM>(this));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    std::atomic_bool m_running;
+    std::thread m_thread;
+};
+
+std::unique_ptr<StartupPopupSuppressor> g_startupPopupSuppressor;
+
+void beginWinStartupPopupSuppression()
+{
+    if (!g_startupPopupSuppressor) {
+        g_startupPopupSuppressor = std::make_unique<StartupPopupSuppressor>();
+    }
+}
+
+void endWinStartupPopupSuppression()
+{
+    g_startupPopupSuppressor.reset();
+}
+}
+#endif
+
+void MainWindow::beginStartupPopupSuppression()
+{
+#ifdef Q_OS_WIN
+    beginWinStartupPopupSuppression();
+#endif
+}
+
+void MainWindow::endStartupPopupSuppression()
+{
+#ifdef Q_OS_WIN
+    endWinStartupPopupSuppression();
+#endif
+}
+
 QWidget *MainWindow::createRail()
 {
-    auto *rail = new QFrame;
+    auto *rail = new QFrame(this);
     rail->setObjectName("rail");
     rail->setFixedWidth(56);
 
@@ -24,6 +133,7 @@ QWidget *MainWindow::createRail()
     };
     for (int i = 0; i < icons.size(); ++i) {
         auto *button = makeModeButton(icons.at(i), i == 0);
+        button->setParent(rail);
         button->setToolTip(tips.at(i));
         m_modeButtons.append(button);
         layout->addWidget(button);
@@ -34,6 +144,7 @@ QWidget *MainWindow::createRail()
                 modeButton->style()->unpolish(modeButton);
                 modeButton->style()->polish(modeButton);
             }
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
             setMode(i);
         });
     }
@@ -598,11 +709,181 @@ void MainWindow::styleApp()
     )");
 }
 
+void MainWindow::ensureParameterPanelCreated()
+{
+    if (m_parameterPanelInitialized) {
+        return;
+    }
+
+    QWidget *oldPanel = m_parameterPanel;
+    QWidget *newPanel = createParameterPanel();
+    newPanel->setVisible(oldPanel ? oldPanel->isVisible() : false);
+
+    if (m_workArea && m_workArea->layout() && oldPanel) {
+        auto *layout = qobject_cast<QBoxLayout *>(m_workArea->layout());
+        const int index = layout ? layout->indexOf(oldPanel) : -1;
+        int stretch = 1;
+        if (layout && index >= 0) {
+            stretch = layout->stretch(index);
+            layout->removeWidget(oldPanel);
+            layout->insertWidget(index, newPanel, stretch);
+        } else {
+            m_workArea->layout()->replaceWidget(oldPanel, newPanel);
+        }
+        oldPanel->deleteLater();
+    }
+
+    m_parameterPanel = newPanel;
+    m_parameterPanelInitialized = true;
+}
+
+void MainWindow::ensureDebugPanelsCreated()
+{
+    if (m_debugPanelsInitialized) {
+        return;
+    }
+
+    QWidget *oldLeftPanel = m_leftPanel;
+    QWidget *oldPlotPanel = m_plotPanel;
+    QWidget *newLeftPanel = createLeftPanel();
+    QWidget *newPlotPanel = createPlotPanel();
+
+    newLeftPanel->setVisible(oldLeftPanel ? oldLeftPanel->isVisible() : false);
+    newPlotPanel->setVisible(oldPlotPanel ? oldPlotPanel->isVisible() : false);
+
+    if (m_workArea && m_workArea->layout()) {
+        auto *layout = qobject_cast<QBoxLayout *>(m_workArea->layout());
+        if (oldLeftPanel) {
+            const int index = layout ? layout->indexOf(oldLeftPanel) : -1;
+            int stretch = 1;
+            if (layout && index >= 0) {
+                stretch = layout->stretch(index);
+                layout->removeWidget(oldLeftPanel);
+                layout->insertWidget(index, newLeftPanel, stretch);
+            } else {
+                m_workArea->layout()->replaceWidget(oldLeftPanel, newLeftPanel);
+            }
+            oldLeftPanel->deleteLater();
+        }
+        if (oldPlotPanel) {
+            const int index = layout ? layout->indexOf(oldPlotPanel) : -1;
+            int stretch = 2;
+            if (layout && index >= 0) {
+                stretch = layout->stretch(index);
+                layout->removeWidget(oldPlotPanel);
+                layout->insertWidget(index, newPlotPanel, stretch);
+            } else {
+                m_workArea->layout()->replaceWidget(oldPlotPanel, newPlotPanel);
+            }
+            oldPlotPanel->deleteLater();
+        }
+    }
+
+    m_leftPanel = newLeftPanel;
+    m_plotPanel = newPlotPanel;
+    m_debugPanelsInitialized = true;
+    updateChannelAvailability();
+}
+
+void MainWindow::preloadDeferredPages()
+{
+    const bool hiddenStartupPreload = !isVisible();
+#ifdef Q_OS_WIN
+    if (hiddenStartupPreload) {
+        beginWinStartupPopupSuppression();
+    }
+#endif
+
+    const QPoint originalPos = pos();
+    if (hiddenStartupPreload) {
+        move(-10000, -10000);
+    }
+
+    const bool wasUpdatesEnabled = updatesEnabled();
+    setUpdatesEnabled(false);
+    ensureParameterPanelCreated();
+    ensureDebugPanelsCreated();
+    setMode(0);
+    setUpdatesEnabled(wasUpdatesEnabled);
+
+    if (hiddenStartupPreload) {
+        if (auto *targetScreen = screen()) {
+            const QRect area = targetScreen->availableGeometry();
+            move(area.center() - rect().center());
+        } else {
+            move(originalPos);
+        }
+#ifdef Q_OS_WIN
+        QTimer::singleShot(1800, this, []() {
+            endWinStartupPopupSuppression();
+        });
+#endif
+    }
+}
+
+void MainWindow::preloadDeferredPagesAsync(std::function<void()> finished)
+{
+    const bool hiddenStartupPreload = !isVisible();
+#ifdef Q_OS_WIN
+    if (hiddenStartupPreload) {
+        beginWinStartupPopupSuppression();
+    }
+#endif
+
+    const QPoint originalPos = pos();
+    if (hiddenStartupPreload) {
+        move(-10000, -10000);
+    }
+
+    const bool wasUpdatesEnabled = updatesEnabled();
+    if (hiddenStartupPreload) {
+        setUpdatesEnabled(false);
+    }
+
+    auto finishPreload = [this, hiddenStartupPreload, originalPos, wasUpdatesEnabled, finished = std::move(finished)]() mutable {
+        if (hiddenStartupPreload) {
+            setMode(0);
+            setUpdatesEnabled(wasUpdatesEnabled);
+        }
+
+        if (hiddenStartupPreload) {
+            if (auto *targetScreen = screen()) {
+                const QRect area = targetScreen->availableGeometry();
+                move(area.center() - rect().center());
+            } else {
+                move(originalPos);
+            }
+        }
+
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+        if (finished) {
+            finished();
+        }
+    };
+
+    QTimer::singleShot(0, this, [this, finishPreload = std::move(finishPreload)]() mutable {
+        ensureParameterPanelCreated();
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+
+        QTimer::singleShot(160, this, [this, finishPreload = std::move(finishPreload)]() mutable {
+            ensureDebugPanelsCreated();
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+            finishPreload();
+        });
+    });
+}
+
 void MainWindow::setMode(int index)
 {
     const bool firmwareMode = (index == 0);
     const bool debugMode = (index == 2);
     const bool parameterMode = (index == 1);
+    if (parameterMode) {
+        ensureParameterPanelCreated();
+    }
+    if (debugMode) {
+        ensureDebugPanelsCreated();
+    }
     if (m_leftPanel) {
         m_leftPanel->setVisible(debugMode);
     }

@@ -29,6 +29,10 @@ class MainWindow : public QMainWindow
 public:
     MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
+    void preloadDeferredPages();
+    void preloadDeferredPagesAsync(std::function<void()> finished);
+    static void beginStartupPopupSuppression();
+    static void endStartupPopupSuppression();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -125,7 +129,6 @@ private:
     QPushButton *m_topClearFaultButton = nullptr;
     DebugDisplayMode m_topDisplayMode = DebugDisplayMode::MotorReleased;
     DebugFault m_topFault = DebugFault::None;
-    bool m_windowsIconsApplied = false;
     QListWidget *m_firmwareList = nullptr;
     FirmwareProgressBar *m_firmwareLoadProgress = nullptr;
     FirmwareProgressBar *m_firmwareUploadProgress = nullptr;
@@ -138,6 +141,8 @@ private:
     QVector<ParameterBinding> m_parameterBindings;
     QVector<ParameterUiBinding> m_parameterUiBindings;
     bool m_syncingParameterUi = false;
+    bool m_parameterPanelInitialized = false;
+    bool m_debugPanelsInitialized = false;
     class FirmwareUpdater *m_firmwareUpdater = nullptr;
 
     QWidget *createRail();
@@ -155,7 +160,8 @@ private:
     AxisUi createAxis(const QString &title,
                       const QString &unit,
                       const QList<PlotChannel> &channels,
-                      const QStringList &defaults);
+                      const QStringList &defaults,
+                      QWidget *parent);
 
     int enabledChannelCount() const;
     void styleApp();
@@ -178,6 +184,8 @@ private:
     void setParameterActionButtonsEnabled(bool enabled);
     void registerParameterUiBinding(const QString &key, QObject *owner, std::function<void(double)> writeUiValue);
     void syncParameterUiValue(const QString &key, QObject *source, double value);
+    void ensureParameterPanelCreated();
+    void ensureDebugPanelsCreated();
     void positionParameterActionPanel();
     void setTopDisplayMode(DebugDisplayMode mode);
     void setTopFault(DebugFault fault);

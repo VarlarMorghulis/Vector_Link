@@ -14,6 +14,7 @@ public:
     explicit SplashScreen(QWidget *parent = nullptr);
 
     void start();
+    void finish();
 
 signals:
     void finished();
@@ -24,6 +25,7 @@ protected:
 private:
     QGraphicsOpacityEffect *m_opacityEffect = nullptr;
     QPixmap m_logo;
+    bool m_finishing = false;
 };
 
 #endif // SPLASHSCREEN_H

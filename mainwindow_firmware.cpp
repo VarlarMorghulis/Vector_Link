@@ -15,14 +15,14 @@
 #include <QVBoxLayout>
 QWidget *MainWindow::createFirmwarePanel()
 {
-    auto *panel = new QWidget;
+    auto *panel = new QWidget(m_workArea);
     panel->setObjectName("firmwarePanel");
 
     auto *root = new QVBoxLayout(panel);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(12);
 
-    auto *body = new QFrame;
+    auto *body = new QFrame(panel);
     body->setObjectName("firmwareBody");
     auto *bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(16, 16, 16, 16);
@@ -30,7 +30,7 @@ QWidget *MainWindow::createFirmwarePanel()
 
     auto *progressRow = new QHBoxLayout;
     progressRow->setSpacing(10);
-    m_firmwareLoadProgress = new FirmwareProgressBar;
+    m_firmwareLoadProgress = new FirmwareProgressBar(body);
     m_firmwareLoadProgress->setObjectName("firmwareLoadProgress");
     m_firmwareLoadProgress->setRange(0, 100);
     m_firmwareLoadProgress->setValue(0);
@@ -38,24 +38,25 @@ QWidget *MainWindow::createFirmwarePanel()
     m_firmwareLoadProgress->setFormat("Host Firmware Load Status");
     progressRow->addWidget(m_firmwareLoadProgress, 1, Qt::AlignVCenter);
     m_firmwareDownloadLatestButton = makeButton("Download Latest");
+    m_firmwareDownloadLatestButton->setParent(body);
     m_firmwareDownloadLatestButton->setObjectName("firmwareSecondaryButton");
     progressRow->addWidget(m_firmwareDownloadLatestButton, 0, Qt::AlignVCenter);
     connect(m_firmwareDownloadLatestButton, &QPushButton::clicked, this, &MainWindow::importLatestFirmware);
     bodyLayout->addLayout(progressRow);
 
-    auto *listBlock = new QWidget;
+    auto *listBlock = new QWidget(body);
     listBlock->setObjectName("firmwareListBlock");
     auto *listLayout = new QVBoxLayout(listBlock);
     listLayout->setContentsMargins(0, 0, 0, 0);
     listLayout->setSpacing(0);
 
-    auto *listTitle = new QLabel("Firmware");
+    auto *listTitle = new QLabel("Firmware", listBlock);
     listTitle->setObjectName("firmwareListTitle");
     listTitle->setAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
     listTitle->setFixedHeight(24);
     listLayout->addWidget(listTitle);
 
-    m_firmwareList = new QListWidget;
+    m_firmwareList = new QListWidget(listBlock);
     m_firmwareList->setObjectName("firmwareList");
     listLayout->addWidget(m_firmwareList, 1);
     bodyLayout->addWidget(listBlock, 1);
@@ -65,7 +66,7 @@ QWidget *MainWindow::createFirmwarePanel()
     auto *statusRow = new QHBoxLayout;
     statusRow->setContentsMargins(0, 0, 0, 0);
     statusRow->setSpacing(8);
-    m_firmwareUploadProgress = new FirmwareProgressBar;
+    m_firmwareUploadProgress = new FirmwareProgressBar(panel);
     m_firmwareUploadProgress->setObjectName("firmwareUploadProgress");
     m_firmwareUploadProgress->setRange(0, 100);
     m_firmwareUploadProgress->setValue(0);
@@ -73,8 +74,8 @@ QWidget *MainWindow::createFirmwarePanel()
     m_firmwareUploadProgress->setFormat("FW Upload Status");
     statusRow->addWidget(m_firmwareUploadProgress, 1, Qt::AlignVCenter);
 
-    auto makeFirmwareIconButton = [](const QString &iconPath) {
-        auto *button = new QPushButton;
+    auto makeFirmwareIconButton = [panel](const QString &iconPath) {
+        auto *button = new QPushButton(panel);
         button->setProperty("firmwareIconButton", true);
         button->setCursor(Qt::PointingHandCursor);
         button->setFlat(true);

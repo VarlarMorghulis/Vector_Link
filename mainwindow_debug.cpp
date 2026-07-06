@@ -146,9 +146,9 @@ struct DebugModeSpec
     const char *sliderUnit = "";
 };
 
-QFrame *makeCard()
+QFrame *makeCard(QWidget *parent = nullptr)
 {
-    auto *card = new QFrame;
+    auto *card = new QFrame(parent);
     card->setObjectName("card");
     card->setFrameShape(QFrame::NoFrame);
     return card;
@@ -178,9 +178,13 @@ int valueToSlider(double value, double minimum, double maximum)
     return int(std::lround(ratio * SliderResolution));
 }
 
-QPushButton *makeIconButton(const QString &objectName, const QString &iconPath, const QSize &buttonSize, const QSize &iconSize)
+QPushButton *makeIconButton(QWidget *parent,
+                            const QString &objectName,
+                            const QString &iconPath,
+                            const QSize &buttonSize,
+                            const QSize &iconSize)
 {
-    auto *button = new QPushButton;
+    auto *button = new QPushButton(parent);
     button->setObjectName(objectName);
     button->setCursor(Qt::PointingHandCursor);
     button->setFocusPolicy(Qt::NoFocus);
@@ -320,9 +324,9 @@ void resizeDebugInputToText(QLineEdit *input)
     input->setFixedWidth(qBound(minimumWidth, width, 150));
 }
 
-QLineEdit *makeDebugLineEdit(const QString &value, int decimals = 2)
+QLineEdit *makeDebugLineEdit(QWidget *parent, const QString &value, int decimals = 2)
 {
-    auto *input = new QLineEdit(value);
+    auto *input = new QLineEdit(value, parent);
     input->setObjectName("debugParamInput");
     input->setFrame(false);
     input->setFixedHeight(22);
@@ -336,11 +340,12 @@ QLineEdit *makeDebugLineEdit(const QString &value, int decimals = 2)
 }
 
 QWidget *makeDebugParamRow(const DebugParamSpec &spec,
+                           QWidget *parent,
                            QLineEdit **inputOut,
                            const std::function<void(const QString &, QObject *, std::function<void(double)>)> &registerSync,
                            const std::function<void(const QString &, QObject *, double)> &syncValue)
 {
-    auto *row = new QWidget;
+    auto *row = new QWidget(parent);
     row->setObjectName("debugParamRow");
     row->setFixedHeight(30);
 
@@ -348,7 +353,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     layout->setContentsMargins(12, 0, 8, 0);
     layout->setSpacing(10);
 
-    auto *label = new QLabel(QString::fromLatin1(spec.name));
+    auto *label = new QLabel(QString::fromLatin1(spec.name), row);
     label->setObjectName("debugParamLabel");
     label->setMinimumWidth(170);
     label->setMaximumWidth(170);
@@ -362,8 +367,8 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     const QString syncKey = QString::fromLatin1(spec.syncKey[0] ? spec.syncKey : spec.name);
     const QString enumValues = QString::fromLatin1(spec.enumValues);
 
-    auto createInputFrame = [&editorWidget, &inputLayout]() {
-        auto *inputFrame = new QWidget;
+    auto createInputFrame = [row, &editorWidget, &inputLayout]() {
+        auto *inputFrame = new QWidget(row);
         inputFrame->setObjectName("debugParamInputFrame");
         inputFrame->setFixedHeight(24);
         inputFrame->setMinimumWidth(92);
@@ -376,7 +381,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     };
 
     if (syncKey == QStringLiteral("ramp enable")) {
-        auto *choicePanel = new QWidget;
+        auto *choicePanel = new QWidget(row);
         choicePanel->setObjectName("debugParamChoicePanel");
         choicePanel->setFixedHeight(24);
         choicePanel->setMinimumWidth(92);
@@ -387,13 +392,13 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         choiceLayout->setSpacing(0);
         editorWidget = choicePanel;
 
-        auto makeChoiceButton = [](const QString &tooltip) {
-            auto *button = new DebugRadioDotButton;
+        auto makeChoiceButton = [choicePanel](const QString &tooltip) {
+            auto *button = new DebugRadioDotButton(choicePanel);
             button->setToolTip(tooltip);
             return button;
         };
-        auto makeDecorIcon = [](const QString &iconPath) {
-            auto *icon = new QLabel;
+        auto makeDecorIcon = [choicePanel](const QString &iconPath) {
+            auto *icon = new QLabel(choicePanel);
             icon->setObjectName("debugParamChoiceIcon");
             icon->setFixedSize(20, 20);
             icon->setAlignment(Qt::AlignCenter);
@@ -436,7 +441,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         });
     } else if (!enumValues.isEmpty()) {
         createInputFrame();
-        combo = new QComboBox;
+        combo = new QComboBox(row);
         combo->setObjectName("debugParamCombo");
         combo->setFixedHeight(22);
         combo->setFocusPolicy(Qt::ClickFocus);
@@ -462,7 +467,8 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         createInputFrame();
         bool initialOk = false;
         const double initialValue = QString::fromLatin1(spec.value).toDouble(&initialOk);
-        input = makeDebugLineEdit(initialOk ? formatDebugValue(initialValue, spec.decimals) : QString::fromLatin1(spec.value),
+        input = makeDebugLineEdit(row,
+                                  initialOk ? formatDebugValue(initialValue, spec.decimals) : QString::fromLatin1(spec.value),
                                   spec.decimals);
         if (spec.hasRange) {
             auto *validator = new QDoubleValidator(spec.minimum, spec.maximum, spec.decimals, input);
@@ -488,7 +494,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         });
         inputLayout->addWidget(input, 0, Qt::AlignVCenter);
 
-        auto *unit = new QLabel(QString::fromLatin1(spec.unit));
+        auto *unit = new QLabel(QString::fromLatin1(spec.unit), editorWidget);
         unit->setObjectName("debugParamUnit");
         unit->setVisible(spec.unit[0] != '\0');
         inputLayout->addWidget(unit, 0, Qt::AlignVCenter);
@@ -502,13 +508,15 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     }
     layout->addWidget(editorWidget, 1, Qt::AlignVCenter);
 
-    auto *upload = makeIconButton(QStringLiteral("debugParamUploadButton"),
+    auto *upload = makeIconButton(row,
+                                  QStringLiteral("debugParamUploadButton"),
                                   QStringLiteral(":/upload.png"),
                                   QSize(24, 24),
                                   QSize(20, 20));
     layout->addWidget(upload, 0, Qt::AlignVCenter);
 
-    auto *explain = makeIconButton(QStringLiteral("debugParamExplainButton"),
+    auto *explain = makeIconButton(row,
+                                   QStringLiteral("debugParamExplainButton"),
                                    QStringLiteral(":/param_explain.png"),
                                    QSize(24, 24),
                                    QSize(20, 20));
@@ -521,9 +529,9 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     return row;
 }
 
-QLineEdit *makeRangeEdit(const QString &text)
+QLineEdit *makeRangeEdit(QWidget *parent, const QString &text)
 {
-    auto *input = makeDebugLineEdit(text);
+    auto *input = makeDebugLineEdit(parent, text);
     input->setObjectName("debugSliderRangeInput");
     input->setFixedSize(58, 24);
     input->setAlignment(Qt::AlignCenter);
@@ -533,7 +541,8 @@ QLineEdit *makeRangeEdit(const QString &text)
 
 QWidget *MainWindow::createLeftPanel()
 {
-    auto *panel = new QFrame;
+    auto *panel = new QFrame(m_workArea);
+    m_leftPanel = panel;
     panel->setObjectName("leftPanel");
     panel->setMinimumWidth(500);
     panel->setMaximumWidth(570);
@@ -595,29 +604,31 @@ QWidget *MainWindow::createControlCard()
         {"Encoder Calibration", {}, -1, 0.0, 0.0, 2, ""},
     };
 
-    auto *card = makeCard();
+    auto *card = makeCard(m_leftPanel);
     card->setMinimumHeight(490);
 
     auto *root = new QVBoxLayout(card);
     root->setContentsMargins(10, 0, 10, 10);
     root->setSpacing(8);
 
-    auto *tabBar = new QWidget;
+    auto *tabBar = new QWidget(card);
     tabBar->setObjectName("debugModeTabBar");
     auto *tabBarLayout = new QHBoxLayout(tabBar);
     tabBarLayout->setContentsMargins(0, 0, 0, 0);
     tabBarLayout->setSpacing(4);
 
-    auto *leftButton = makeIconButton(QStringLiteral("debugModeTabScrollButton"),
+    auto *leftButton = makeIconButton(tabBar,
+                                      QStringLiteral("debugModeTabScrollButton"),
                                       QStringLiteral(":/debug_left.png"),
                                       QSize(18, 16),
                                       QSize(10, 10));
-    auto *rightButton = makeIconButton(QStringLiteral("debugModeTabScrollButton"),
+    auto *rightButton = makeIconButton(tabBar,
+                                       QStringLiteral("debugModeTabScrollButton"),
                                        QStringLiteral(":/debug_right.png"),
                                        QSize(18, 16),
                                        QSize(10, 10));
 
-    auto *tabScroll = new QScrollArea;
+    auto *tabScroll = new QScrollArea(tabBar);
     tabScroll->setObjectName("debugModeTabScroll");
     tabScroll->setWidgetResizable(true);
     tabScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -625,7 +636,7 @@ QWidget *MainWindow::createControlCard()
     tabScroll->setFrameShape(QFrame::NoFrame);
     tabScroll->setFixedHeight(16);
 
-    auto *tabContent = new QWidget;
+    auto *tabContent = new QWidget(tabScroll);
     auto *tabsLayout = new QHBoxLayout(tabContent);
     tabsLayout->setContentsMargins(0, 0, 0, 0);
     tabsLayout->setSpacing(4);
@@ -633,7 +644,7 @@ QWidget *MainWindow::createControlCard()
     QList<QPushButton *> tabButtons;
     for (int i = 0; i < modes.size(); ++i) {
         const QString title = QString::fromLatin1(modes.at(i).title);
-        auto *tab = new QPushButton(title);
+        auto *tab = new QPushButton(title, tabContent);
         tab->setObjectName("debugModeTab");
         tab->setProperty("active", i == 0);
         tab->setToolTip(title);
@@ -669,7 +680,7 @@ QWidget *MainWindow::createControlCard()
         tab->installEventFilter(tabWheelFilter);
     }
 
-    auto *pages = new QStackedWidget;
+    auto *pages = new QStackedWidget(card);
     pages->setObjectName("debugModePages");
     auto registerDebugSync = [this](const QString &key, QObject *owner, std::function<void(double)> writeUiValue) {
         registerParameterUiBinding(key, owner, std::move(writeUiValue));
@@ -679,14 +690,14 @@ QWidget *MainWindow::createControlCard()
     };
     QList<QLineEdit *> refInputs;
     for (const auto &mode : modes) {
-        auto *scroll = new QScrollArea;
+        auto *scroll = new QScrollArea(pages);
         scroll->setObjectName("debugParamScroll");
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 
-        auto *page = new QWidget;
+        auto *page = new QWidget(scroll);
         page->setObjectName("debugParamPage");
         auto *pageLayout = new QVBoxLayout(page);
         pageLayout->setContentsMargins(0, 0, 4, 0);
@@ -695,21 +706,21 @@ QWidget *MainWindow::createControlCard()
         QLineEdit *refInput = nullptr;
         for (int row = 0; row < mode.params.size(); ++row) {
             QLineEdit **targetInput = row == mode.refIndex ? &refInput : nullptr;
-            pageLayout->addWidget(makeDebugParamRow(mode.params.at(row), targetInput, registerDebugSync, syncDebugValue));
+            pageLayout->addWidget(makeDebugParamRow(mode.params.at(row), page, targetInput, registerDebugSync, syncDebugValue));
         }
         pageLayout->addStretch(1);
         scroll->setWidget(page);
         pages->addWidget(scroll);
         refInputs.append(refInput);
     }
-    auto *paramBox = new QWidget;
+    auto *paramBox = new QWidget(card);
     paramBox->setObjectName("debugParamBox");
     auto *paramBoxLayout = new QVBoxLayout(paramBox);
     paramBoxLayout->setContentsMargins(1, 8, 1, 8);
     paramBoxLayout->setSpacing(8);
     paramBoxLayout->addWidget(pages, 1);
 
-    auto *sliderPanel = new QWidget;
+    auto *sliderPanel = new QWidget(paramBox);
     sliderPanel->setObjectName("debugSetpointPanel");
     sliderPanel->setAttribute(Qt::WA_StyledBackground, true);
     auto *sliderLayout = new QVBoxLayout(sliderPanel);
@@ -719,10 +730,10 @@ QWidget *MainWindow::createControlCard()
     auto *rangeLayout = new QHBoxLayout;
     rangeLayout->setContentsMargins(0, 0, 0, 0);
     rangeLayout->setSpacing(6);
-    auto *minimumInput = makeRangeEdit(formatDebugValue(modes.at(0).minimum, modes.at(0).decimals));
-    auto *unitLabel = new QLabel(QString::fromLatin1(modes.at(0).sliderUnit));
+    auto *minimumInput = makeRangeEdit(sliderPanel, formatDebugValue(modes.at(0).minimum, modes.at(0).decimals));
+    auto *unitLabel = new QLabel(QString::fromLatin1(modes.at(0).sliderUnit), sliderPanel);
     unitLabel->setObjectName("debugSliderUnit");
-    auto *maximumInput = makeRangeEdit(formatDebugValue(modes.at(0).maximum, modes.at(0).decimals));
+    auto *maximumInput = makeRangeEdit(sliderPanel, formatDebugValue(modes.at(0).maximum, modes.at(0).decimals));
     rangeLayout->addWidget(minimumInput, 0, Qt::AlignVCenter);
     rangeLayout->addStretch(1);
     rangeLayout->addWidget(unitLabel, 0, Qt::AlignVCenter);
@@ -730,7 +741,7 @@ QWidget *MainWindow::createControlCard()
     rangeLayout->addWidget(maximumInput, 0, Qt::AlignVCenter);
     sliderLayout->addLayout(rangeLayout);
 
-    auto *slider = new QSlider(Qt::Horizontal);
+    auto *slider = new QSlider(Qt::Horizontal, sliderPanel);
     slider->setObjectName("debugSetpointSlider");
     slider->setRange(0, SliderResolution);
     slider->setValue(valueToSlider(0.0, modes.at(0).minimum, modes.at(0).maximum));
@@ -739,18 +750,20 @@ QWidget *MainWindow::createControlCard()
     paramBoxLayout->addWidget(sliderPanel);
     root->addWidget(paramBox, 1);
 
-    auto *runStopPanel = new QWidget;
+    auto *runStopPanel = new QWidget(card);
     runStopPanel->setObjectName("debugRunStopPanel");
     auto *runStopLayout = new QHBoxLayout(runStopPanel);
     runStopLayout->setContentsMargins(0, 0, 0, 0);
     runStopLayout->setSpacing(34);
     runStopLayout->addStretch(1);
     auto currentModeIndex = std::make_shared<int>(0);
-    auto *runButton = makeIconButton(QStringLiteral("debugRunStopButton"),
+    auto *runButton = makeIconButton(runStopPanel,
+                                     QStringLiteral("debugRunStopButton"),
                                      QStringLiteral(":/debug_run.png"),
                                      QSize(34, 34),
                                      QSize(28, 28));
-    auto *stopButton = makeIconButton(QStringLiteral("debugRunStopButton"),
+    auto *stopButton = makeIconButton(runStopPanel,
+                                      QStringLiteral("debugRunStopButton"),
                                       QStringLiteral(":/debug_stop.png"),
                                       QSize(34, 34),
                                       QSize(28, 28));

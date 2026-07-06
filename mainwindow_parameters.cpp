@@ -454,6 +454,8 @@ void MainWindow::syncParameterUiValue(const QString &key, QObject *source, doubl
 
 void MainWindow::restoreDefaultParameters()
 {
+    ensureParameterPanelCreated();
+
     for (const auto &binding : std::as_const(m_parameterBindings)) {
         if (binding.writable && binding.restoreDefault) {
             binding.restoreDefault();
@@ -463,6 +465,8 @@ void MainWindow::restoreDefaultParameters()
 
 void MainWindow::downloadAllParameters()
 {
+    ensureParameterPanelCreated();
+
     if (!m_serial || !m_serial->isOpen()) {
         QMessageBox::warning(this, QString::fromUtf8("设备未连接"), QString::fromUtf8("请先连接设备后再更新参数。"));
         return;
@@ -505,6 +509,8 @@ void MainWindow::downloadAllParameters()
 
 void MainWindow::uploadAllParameters()
 {
+    ensureParameterPanelCreated();
+
     if (!m_serial || !m_serial->isOpen()) {
         QMessageBox::warning(this, QString::fromUtf8("设备未连接"), QString::fromUtf8("请先连接设备后再读取参数。"));
         return;
@@ -556,7 +562,7 @@ QWidget *MainWindow::createParameterPanel()
     constexpr int ParamEditorWidth = ParamControlWidth + 2 * ParamActionGap + 2 * ParamActionButtonSize;
     constexpr int ParamEditorMinWidth = ParamControlMinWidth + 2 * ParamActionGap + 2 * ParamActionButtonSize;
 
-    auto *panel = new QWidget;
+    auto *panel = new QWidget(m_workArea);
     panel->setObjectName("parameterPanel");
     panel->setFocusPolicy(Qt::ClickFocus);
 
@@ -564,7 +570,7 @@ QWidget *MainWindow::createParameterPanel()
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    auto *menuPanel = new QFrame;
+    auto *menuPanel = new QFrame(panel);
     menuPanel->setObjectName("parameterMenuPanel");
     menuPanel->setMinimumWidth(190);
     menuPanel->setMaximumWidth(240);
@@ -587,7 +593,7 @@ QWidget *MainWindow::createParameterPanel()
     QList<QPushButton *> menuButtons;
     const QIcon menuIcon(QStringLiteral(":/param_menu_gear.png"));
     for (const auto &item : items) {
-        auto *button = new QPushButton(QStringLiteral("    ") + item);
+        auto *button = new QPushButton(QStringLiteral("    ") + item, menuPanel);
         button->setObjectName("parameterMenuItem");
         button->setCursor(Qt::PointingHandCursor);
         button->setMinimumHeight(56);
@@ -602,7 +608,7 @@ QWidget *MainWindow::createParameterPanel()
     menuLayout->addStretch();
     root->addWidget(menuPanel);
 
-    auto *pages = new QStackedWidget;
+    auto *pages = new QStackedWidget(panel);
     pages->setObjectName("parameterEditor");
     pages->setFocusPolicy(Qt::ClickFocus);
     pages->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -611,8 +617,8 @@ QWidget *MainWindow::createParameterPanel()
         return QString::number(value, 'f', decimals);
     };
 
-    auto makeUploadButton = []() {
-        auto *button = new QPushButton;
+    auto makeUploadButton = [](QWidget *parent) {
+        auto *button = new QPushButton(parent);
         button->setObjectName("paramUploadButton");
         button->setCursor(Qt::PointingHandCursor);
         button->setFlat(true);
@@ -623,8 +629,8 @@ QWidget *MainWindow::createParameterPanel()
         return button;
     };
 
-    auto makeExplainButton = [](const QString &comment) {
-        auto *button = new QPushButton;
+    auto makeExplainButton = [](QWidget *parent, const QString &comment) {
+        auto *button = new QPushButton(parent);
         button->setObjectName("paramExplainButton");
         button->setCursor(Qt::PointingHandCursor);
         button->setFlat(true);
@@ -638,8 +644,9 @@ QWidget *MainWindow::createParameterPanel()
 
     auto makeBinaryChoiceEditor = [this, makeUploadButton, makeExplainButton](bool defaultEnabled,
                                                                               const QString &comment,
-                                                                              const QString &syncKey) {
-        auto *editor = new QWidget;
+                                                                              const QString &syncKey,
+                                                                              QWidget *parent = nullptr) {
+        auto *editor = new QWidget(parent);
         editor->setObjectName("paramBinaryChoiceEditor");
         editor->setFixedHeight(24);
         editor->setMinimumWidth(ParamEditorMinWidth);
@@ -650,7 +657,7 @@ QWidget *MainWindow::createParameterPanel()
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
 
-        auto *choicePanel = new QWidget;
+        auto *choicePanel = new QWidget(editor);
         choicePanel->setObjectName("paramBinaryChoicePanel");
         choicePanel->setFixedHeight(24);
         choicePanel->setMinimumWidth(ParamControlMinWidth);
@@ -661,13 +668,13 @@ QWidget *MainWindow::createParameterPanel()
         choiceLayout->setContentsMargins(0, 0, 6, 0);
         choiceLayout->setSpacing(0);
 
-        auto makeChoiceButton = [](const QString &tooltip) {
-            auto *button = new ParameterBinaryDotButton;
+        auto makeChoiceButton = [choicePanel](const QString &tooltip) {
+            auto *button = new ParameterBinaryDotButton(choicePanel);
             button->setToolTip(tooltip);
             return button;
         };
-        auto makeDecorIcon = [](const QString &iconPath) {
-            auto *icon = new QLabel;
+        auto makeDecorIcon = [choicePanel](const QString &iconPath) {
+            auto *icon = new QLabel(choicePanel);
             icon->setObjectName("paramBinaryChoiceIcon");
             icon->setFixedSize(20, 20);
             icon->setAlignment(Qt::AlignCenter);
@@ -710,8 +717,8 @@ QWidget *MainWindow::createParameterPanel()
             syncParameterUiValue(syncKey, editor, 0.0);
         });
 
-        auto *uploadButton = makeUploadButton();
-        auto *explainButton = makeExplainButton(comment);
+        auto *uploadButton = makeUploadButton(editor);
+        auto *explainButton = makeExplainButton(editor, comment);
         layout->addWidget(choicePanel, 1, Qt::AlignVCenter);
         layout->addSpacing(ParamActionGap);
         layout->addWidget(uploadButton, 0, Qt::AlignVCenter);
@@ -720,8 +727,9 @@ QWidget *MainWindow::createParameterPanel()
         return editor;
     };
 
-    auto makeNumericEditor = [this, formatValue, makeUploadButton, makeExplainButton](const NumericRow &spec) {
-        auto *editor = new QWidget;
+    auto makeNumericEditor = [this, formatValue, makeUploadButton, makeExplainButton](const NumericRow &spec,
+                                                                                      QWidget *parent = nullptr) {
+        auto *editor = new QWidget(parent);
         editor->setObjectName("paramNumericEditor");
         editor->setFixedHeight(24);
         editor->setMinimumWidth(ParamEditorMinWidth);
@@ -732,7 +740,7 @@ QWidget *MainWindow::createParameterPanel()
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
 
-        auto *inputFrame = new QWidget;
+        auto *inputFrame = new QWidget(editor);
         inputFrame->setObjectName("paramInputFrame");
         inputFrame->setFixedHeight(24);
         inputFrame->setMinimumWidth(ParamControlMinWidth);
@@ -745,7 +753,7 @@ QWidget *MainWindow::createParameterPanel()
         bool initialOk = false;
         const double initialValue = spec.value.toDouble(&initialOk);
         const QString initialText = initialOk ? formatValue(initialValue, spec.decimals) : spec.value;
-        auto *input = new QLineEdit(initialText);
+        auto *input = new QLineEdit(initialText, inputFrame);
         input->setObjectName("paramEditInput");
         input->setFrame(false);
         input->setFixedHeight(22);
@@ -814,21 +822,21 @@ QWidget *MainWindow::createParameterPanel()
 
         inputLayout->addWidget(input, 0, Qt::AlignVCenter);
 
-        auto *unitLabel = new QLabel(spec.unit);
+        auto *unitLabel = new QLabel(spec.unit, inputFrame);
         unitLabel->setObjectName("paramInputUnit");
         unitLabel->setVisible(!spec.unit.isEmpty());
         inputLayout->addWidget(unitLabel, 0, Qt::AlignVCenter);
         inputLayout->addStretch(1);
 
-        auto *buttonColumn = new QWidget;
+        auto *buttonColumn = new QWidget(inputFrame);
         buttonColumn->setObjectName("paramStepButtons");
         buttonColumn->setFixedSize(24, 22);
         auto *buttonLayout = new QVBoxLayout(buttonColumn);
         buttonLayout->setContentsMargins(5, 0, 7, 0);
         buttonLayout->setSpacing(0);
 
-        auto makeStepButton = [](const QString &text) {
-            auto *button = new QPushButton(text);
+        auto makeStepButton = [buttonColumn](const QString &text) {
+            auto *button = new QPushButton(text, buttonColumn);
             button->setObjectName("paramStepButton");
             button->setCursor(Qt::PointingHandCursor);
             button->setFlat(true);
@@ -878,8 +886,8 @@ QWidget *MainWindow::createParameterPanel()
         };
         QObject::connect(input, &QLineEdit::editingFinished, editor, normalizeAndCommit);
 
-        auto *uploadButton = makeUploadButton();
-        auto *explainButton = makeExplainButton(spec.comment);
+        auto *uploadButton = makeUploadButton(editor);
+        auto *explainButton = makeExplainButton(editor, spec.comment);
         registerParameterUiBinding(spec.syncKey, editor, applyValueToUi);
         if (spec.paramId >= 0) {
             QObject::connect(uploadButton, &QPushButton::clicked, editor,
@@ -957,8 +965,9 @@ QWidget *MainWindow::createParameterPanel()
                                               int paramId = -1,
                                               const QList<double> &values = {},
                                               const QString &comment = {},
-                                              const QString &syncKey = {}) {
-        auto *editor = new QWidget;
+                                              const QString &syncKey = {},
+                                              QWidget *parent = nullptr) {
+        auto *editor = new QWidget(parent);
         editor->setObjectName("paramComboEditor");
         editor->setFixedHeight(24);
         editor->setMinimumWidth(ParamEditorMinWidth);
@@ -969,7 +978,7 @@ QWidget *MainWindow::createParameterPanel()
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
 
-        auto *combo = new QComboBox;
+        auto *combo = new QComboBox(editor);
         combo->setObjectName("paramEditCombo");
         combo->setFixedHeight(24);
         combo->setMinimumWidth(ParamControlMinWidth);
@@ -1018,8 +1027,8 @@ QWidget *MainWindow::createParameterPanel()
                                  }
                              });
         }
-        auto *uploadButton = makeUploadButton();
-        auto *explainButton = makeExplainButton(comment);
+        auto *uploadButton = makeUploadButton(editor);
+        auto *explainButton = makeExplainButton(editor, comment);
         registerParameterUiBinding(syncKey, editor, applyComboValue);
         if (paramId >= 0) {
             QObject::connect(uploadButton, &QPushButton::clicked, editor,
@@ -1058,8 +1067,9 @@ QWidget *MainWindow::createParameterPanel()
 
     auto makeFixedValue = [this, makeUploadButton, makeExplainButton](const QString &value,
                                                                       const QString &comment = {},
-                                                                      int paramId = -1) {
-        auto *editor = new QWidget;
+                                                                      int paramId = -1,
+                                                                      QWidget *parent = nullptr) {
+        auto *editor = new QWidget(parent);
         editor->setObjectName("paramFixedEditor");
         editor->setFixedHeight(24);
         editor->setMinimumWidth(ParamEditorMinWidth);
@@ -1070,15 +1080,15 @@ QWidget *MainWindow::createParameterPanel()
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
 
-        auto *label = new QLabel(value);
+        auto *label = new QLabel(value, editor);
         label->setObjectName("paramFixedValue");
         label->setFixedHeight(24);
         label->setMinimumWidth(ParamControlMinWidth);
         label->setMaximumWidth(ParamControlWidth);
         label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
-        auto *uploadButton = makeUploadButton();
-        auto *explainButton = makeExplainButton(comment);
+        auto *uploadButton = makeUploadButton(editor);
+        auto *explainButton = makeExplainButton(editor, comment);
         if (paramId >= 0) {
             QObject::connect(uploadButton, &QPushButton::clicked, editor,
                              [this, label, value, paramId]() {
@@ -1099,8 +1109,8 @@ QWidget *MainWindow::createParameterPanel()
         return editor;
     };
 
-    auto makeEditorPage = [makeNumericEditor](const QList<NumericRow> &rows, int baseParamId) {
-        auto *editor = new QWidget;
+    auto makeEditorPage = [makeNumericEditor, pages](const QList<NumericRow> &rows, int baseParamId) {
+        auto *editor = new QWidget(pages);
         editor->setFocusPolicy(Qt::ClickFocus);
         auto *editorLayout = new QGridLayout(editor);
         editorLayout->setContentsMargins(18, 22, 18, 22);
@@ -1108,14 +1118,14 @@ QWidget *MainWindow::createParameterPanel()
         editorLayout->setVerticalSpacing(6);
 
         for (int row = 0; row < rows.size(); ++row) {
-            auto *name = new QLabel(rows.at(row).name);
+            auto *name = new QLabel(rows.at(row).name, editor);
             name->setObjectName("paramEditLabel");
             name->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
 
             NumericRow rowSpec = rows.at(row);
             rowSpec.paramId = baseParamId >= 0 ? baseParamId + row : -1;
             editorLayout->addWidget(name, row, 0, Qt::AlignVCenter);
-            editorLayout->addWidget(makeNumericEditor(rowSpec), row, 1, Qt::AlignVCenter);
+            editorLayout->addWidget(makeNumericEditor(rowSpec, editor), row, 1, Qt::AlignVCenter);
         }
 
         editorLayout->setColumnMinimumWidth(0, 70);
@@ -1167,21 +1177,21 @@ QWidget *MainWindow::createParameterPanel()
         numericRow("flux", "mWb", "0", QStringLiteral("电机永磁体磁链"), 1),
     }, 0x0100));
 
-    auto makeEncoderGroup = [&](const QString &title, bool onBoard) {
-        auto *section = new QWidget;
+    auto makeEncoderGroup = [&](const QString &title, bool onBoard, QWidget *parent) {
+        auto *section = new QWidget(parent);
         section->setObjectName("parameterGroupSection");
         section->setFocusPolicy(Qt::ClickFocus);
         auto *sectionLayout = new QVBoxLayout(section);
         sectionLayout->setContentsMargins(0, 0, 0, 0);
         sectionLayout->setSpacing(2);
 
-        auto *titleLabel = new QLabel(title);
+        auto *titleLabel = new QLabel(title, section);
         titleLabel->setObjectName("parameterGroupTitle");
         titleLabel->setAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
         titleLabel->setFixedHeight(20);
         sectionLayout->addWidget(titleLabel);
 
-        auto *group = new QFrame;
+        auto *group = new QFrame(section);
         group->setObjectName("parameterGroupBox");
         group->setFocusPolicy(Qt::ClickFocus);
 
@@ -1194,8 +1204,8 @@ QWidget *MainWindow::createParameterPanel()
         grid->setHorizontalSpacing(10);
         grid->setVerticalSpacing(6);
 
-        auto addLabel = [grid](const QString &text, int row) {
-            auto *label = new QLabel(text);
+        auto addLabel = [grid, group](const QString &text, int row) {
+            auto *label = new QLabel(text, group);
             label->setObjectName("paramEditLabel");
             label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
             grid->addWidget(label, row, 0, Qt::AlignVCenter);
@@ -1204,20 +1214,22 @@ QWidget *MainWindow::createParameterPanel()
         addLabel("encoder enable", 0);
         grid->addWidget(makeBinaryChoiceEditor(!onBoard,
                                                onBoard ? QStringLiteral("板载编码器使能") : QStringLiteral("外置编码器使能"),
-                                               onBoard ? QStringLiteral("On Board encoder enable") : QStringLiteral("External encoder enable")),
+                                               onBoard ? QStringLiteral("On Board encoder enable") : QStringLiteral("External encoder enable"),
+                                               group),
                         0,
                         1,
                         Qt::AlignVCenter);
 
         addLabel("type", 1);
         if (onBoard) {
-            grid->addWidget(makeFixedValue("TLE5012B 15bit", QStringLiteral("板载编码器型号")), 1, 1, Qt::AlignVCenter);
+            grid->addWidget(makeFixedValue("TLE5012B 15bit", QStringLiteral("板载编码器型号"), -1, group), 1, 1, Qt::AlignVCenter);
         } else {
             grid->addWidget(makeCombo({"TLE5012B 15bit", "MT6816 14bit", "MT6701 14bit"},
                                       0x0210,
                                       {0.0, 1.0, 2.0},
                                       QStringLiteral("外置编码器型号"),
-                                      QStringLiteral("External type")),
+                                      QStringLiteral("External type"),
+                                      group),
                             1,
                             1,
                             Qt::AlignVCenter);
@@ -1228,7 +1240,8 @@ QWidget *MainWindow::createParameterPanel()
                                   onBoard ? 0x0201 : 0x0211,
                                   {1.0, -1.0},
                                   onBoard ? QStringLiteral("板载编码器方向") : QStringLiteral("外置编码器方向"),
-                                  onBoard ? QStringLiteral("On Board direction") : QStringLiteral("External direction")),
+                                  onBoard ? QStringLiteral("On Board direction") : QStringLiteral("External direction"),
+                                  group),
                         2,
                         1,
                         Qt::AlignVCenter);
@@ -1240,7 +1253,7 @@ QWidget *MainWindow::createParameterPanel()
                                           onBoard ? QStringLiteral("板载编码器偏移") : QStringLiteral("外置编码器偏移"));
         offsetRow.paramId = onBoard ? 0x0202 : 0x0212;
         offsetRow.syncKey = onBoard ? QStringLiteral("On Board offset") : QStringLiteral("External offset");
-        grid->addWidget(makeNumericEditor(offsetRow), 3, 1, Qt::AlignVCenter);
+        grid->addWidget(makeNumericEditor(offsetRow, group), 3, 1, Qt::AlignVCenter);
 
         grid->setColumnStretch(1, 1);
         groupLayout->addLayout(grid);
@@ -1248,13 +1261,13 @@ QWidget *MainWindow::createParameterPanel()
         return section;
     };
 
-    auto *encoderEditor = new QWidget;
+    auto *encoderEditor = new QWidget(pages);
     encoderEditor->setFocusPolicy(Qt::ClickFocus);
     auto *encoderLayout = new QVBoxLayout(encoderEditor);
     encoderLayout->setContentsMargins(12, 22, 12, 22);
     encoderLayout->setSpacing(16);
-    encoderLayout->addWidget(makeEncoderGroup("On Board", true));
-    encoderLayout->addWidget(makeEncoderGroup("External", false));
+    encoderLayout->addWidget(makeEncoderGroup("On Board", true, encoderEditor));
+    encoderLayout->addWidget(makeEncoderGroup("External", false, encoderEditor));
     encoderLayout->addStretch(1);
     pages->addWidget(encoderEditor);
 
@@ -1283,22 +1296,22 @@ QWidget *MainWindow::createParameterPanel()
         rangedRow("max temperature", "℃", "90", 60.0, 120.0, 1.0, 1, false, QStringLiteral("最大温度容限")),
     }, 0x0700));
 
-    auto *canEditor = new QWidget;
+    auto *canEditor = new QWidget(pages);
     canEditor->setFocusPolicy(Qt::ClickFocus);
     auto *canLayout = new QGridLayout(canEditor);
     canLayout->setContentsMargins(28, 22, 28, 22);
     canLayout->setHorizontalSpacing(10);
     canLayout->setVerticalSpacing(6);
 
-    auto *nodeIdLabel = new QLabel("node ID");
+    auto *nodeIdLabel = new QLabel("node ID", canEditor);
     nodeIdLabel->setObjectName("paramEditLabel");
     nodeIdLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     canLayout->addWidget(nodeIdLabel, 0, 0, Qt::AlignVCenter);
     NumericRow nodeIdRow = rangedRow("node ID", "", "0", 0.0, 7.0, 1.0, 0, false, QStringLiteral("CAN节点ID"));
     nodeIdRow.paramId = 0x0800;
-    canLayout->addWidget(makeNumericEditor(nodeIdRow), 0, 1, Qt::AlignVCenter);
+    canLayout->addWidget(makeNumericEditor(nodeIdRow, canEditor), 0, 1, Qt::AlignVCenter);
 
-    auto *baudLabel = new QLabel("baudrate");
+    auto *baudLabel = new QLabel("baudrate", canEditor);
     baudLabel->setObjectName("paramEditLabel");
     baudLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     canLayout->addWidget(baudLabel, 1, 0, Qt::AlignVCenter);
@@ -1306,16 +1319,17 @@ QWidget *MainWindow::createParameterPanel()
                                    0x0801,
                                    {100.0, 125.0, 200.0, 250.0, 500.0, 1000.0, 2000.0, 2500.0, 5000.0},
                                    QStringLiteral("CAN波特率"),
-                                   QStringLiteral("baudrate")),
+                                   QStringLiteral("baudrate"),
+                                   canEditor),
                          1, 1, Qt::AlignVCenter);
 
-    auto *timeoutLabel = new QLabel("timeout");
+    auto *timeoutLabel = new QLabel("timeout", canEditor);
     timeoutLabel->setObjectName("paramEditLabel");
     timeoutLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
     canLayout->addWidget(timeoutLabel, 2, 0, Qt::AlignVCenter);
     NumericRow timeoutRow = rangedRow("timeout", "ms", "0", 50.0, 1000.0, 1.0, 0, true, QStringLiteral("CAN通信超时保护时间"));
     timeoutRow.paramId = 0x0802;
-    canLayout->addWidget(makeNumericEditor(timeoutRow), 2, 1, Qt::AlignVCenter);
+    canLayout->addWidget(makeNumericEditor(timeoutRow, canEditor), 2, 1, Qt::AlignVCenter);
 
     canLayout->setColumnStretch(1, 1);
     canLayout->setRowStretch(3, 1);
