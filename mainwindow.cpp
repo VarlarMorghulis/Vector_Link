@@ -1,11 +1,14 @@
 #include "mainwindow.h"
 #include "firmwareupdater.h"
+#include "uiiconutils.h"
 
 #include <QAbstractButton>
 #include <QColor>
+#include <QCloseEvent>
 #include <QFrame>
 #include <QEvent>
 #include <QFontMetrics>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
@@ -16,6 +19,7 @@
 #include <QScreen>
 #include <QSerialPort>
 #include <QShowEvent>
+#include <QStyle>
 #include <QToolTip>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -24,48 +28,25 @@ namespace {
 constexpr int DefaultWindowWidth = 960;
 constexpr int DefaultWindowHeight = 720;
 
-QRect visibleIconBounds(const QImage &image)
-{
-    QRect bounds;
-    for (int y = 0; y < image.height(); ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
-        for (int x = 0; x < image.width(); ++x) {
-            const QRgb pixel = line[x];
-            if (qAlpha(pixel) < 20) {
-                continue;
-            }
-
-            const QRect pointRect(x, y, 1, 1);
-            bounds = bounds.isNull() ? pointRect : bounds.united(pointRect);
-        }
-    }
-    return bounds;
-}
-
 QIcon makeFittedStatusIcon(const QString &resourcePath, int targetContentHeight, const QSize &canvasSize)
 {
-    QImage source(resourcePath);
-    if (source.isNull()) {
-        return QIcon(resourcePath);
-    }
+    return UiIconUtils::icon(resourcePath,
+                             canvasSize,
+                             QSize(canvasSize.width(), targetContentHeight));
+}
 
-    source = source.convertToFormat(QImage::Format_ARGB32);
-    const QRect bounds = visibleIconBounds(source);
-    if (bounds.isNull()) {
-        return QIcon(resourcePath);
-    }
-
-    const QImage cropped = source.copy(bounds);
-    const QImage scaled = cropped.scaledToHeight(targetContentHeight, Qt::SmoothTransformation);
-    QImage canvas(canvasSize, QImage::Format_ARGB32);
-    canvas.fill(Qt::transparent);
-
-    QPainter painter(&canvas);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    const QPoint topLeft((canvas.width() - scaled.width()) / 2,
-                         (canvas.height() - scaled.height()) / 2);
-    painter.drawImage(topLeft, scaled);
-    return QIcon(QPixmap::fromImage(canvas));
+QPixmap makeTintedStatusPixmap(const QString &resourcePath,
+                               int targetContentHeight,
+                               const QSize &canvasSize,
+                               const QColor &color,
+                               qreal opacity = 1.0)
+{
+    return UiIconUtils::pixmap(resourcePath,
+                               canvasSize,
+                               QSize(canvasSize.width(), targetContentHeight),
+                               UiIconUtils::BoundsMode::Alpha,
+                               color,
+                               opacity);
 }
 
 class ParamActionButton final : public QAbstractButton
@@ -184,7 +165,9 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle("Vector Link");
     setWindowIcon(QIcon(":/app_white.png"));
     resize(DefaultWindowWidth, DefaultWindowHeight);
-    setMinimumSize(760, 620);
+    // Keep maximized Debug/Analysis pages within a 720p/768p work area,
+    // including Windows scaling. Their parameter lists already scroll.
+    setMinimumSize(760, 440);
 
     styleApp();
 
@@ -211,6 +194,12 @@ MainWindow::MainWindow(QWidget *parent)
     topReserveLayout->addStretch(1);
     m_topStatusPanel = createTopStatusPanel();
     topReserveLayout->addWidget(m_topStatusPanel, 0, Qt::AlignCenter);
+    m_topStatusBreathTimer = new QTimer(this);
+    m_topStatusBreathTimer->setInterval(120);
+    connect(m_topStatusBreathTimer, &QTimer::timeout, this, [this]() {
+        m_topStatusBreathPhase = (m_topStatusBreathPhase + 1) % 24;
+        refreshTopStatusUi();
+    });
     topReserveLayout->addStretch(1);
     m_paramActionPanel = createParameterActionPanel();
     m_paramActionPanel->setParent(central);
@@ -238,13 +227,17 @@ MainWindow::MainWindow(QWidget *parent)
     m_emptyPanel = new QWidget(workArea);
     m_parameterPanel = new QWidget(workArea);
     m_parameterPanel->setObjectName("parameterPanelPlaceholder");
+    m_analysisPanel = new QWidget(workArea);
+    m_analysisPanel->setObjectName("analysisPanelPlaceholder");
     workLayout->addWidget(m_leftPanel, 1);
     workLayout->addWidget(m_plotPanel, 2);
     workLayout->addWidget(m_firmwarePanel, 1);
     workLayout->addWidget(m_parameterPanel, 1);
+    workLayout->addWidget(m_analysisPanel, 1);
     workLayout->addWidget(m_emptyPanel, 1);
     m_firmwarePanel->hide();
     m_parameterPanel->hide();
+    m_analysisPanel->hide();
     m_emptyPanel->hide();
     contentLayout->addWidget(workArea, 1);
     root->addWidget(content, 1);
@@ -256,50 +249,31 @@ MainWindow::MainWindow(QWidget *parent)
         move(area.center() - rect().center());
     }
 
-    QImage connectImage(":/connect.png");
-    if (!connectImage.isNull()) {
-        connectImage = connectImage.convertToFormat(QImage::Format_ARGB32);
-        QImage black(connectImage.size(), QImage::Format_ARGB32);
-        QImage blue(connectImage.size(), QImage::Format_ARGB32);
-        black.fill(Qt::transparent);
-        blue.fill(Qt::transparent);
-
-        const QRgb c1 = connectImage.pixel(0, 0);
-        const QRgb c2 = connectImage.pixel(connectImage.width() - 1, 0);
-        const QRgb c3 = connectImage.pixel(0, connectImage.height() - 1);
-        const QRgb c4 = connectImage.pixel(connectImage.width() - 1, connectImage.height() - 1);
-        const int bgR = (qRed(c1) + qRed(c2) + qRed(c3) + qRed(c4)) / 4;
-        const int bgG = (qGreen(c1) + qGreen(c2) + qGreen(c3) + qGreen(c4)) / 4;
-        const int bgB = (qBlue(c1) + qBlue(c2) + qBlue(c3) + qBlue(c4)) / 4;
-
-        for (int y = 0; y < connectImage.height(); ++y) {
-            QRgb *blackLine = reinterpret_cast<QRgb *>(black.scanLine(y));
-            QRgb *blueLine = reinterpret_cast<QRgb *>(blue.scanLine(y));
-            const QRgb *srcLine = reinterpret_cast<const QRgb *>(connectImage.constScanLine(y));
-            for (int x = 0; x < connectImage.width(); ++x) {
-                const QRgb p = srcLine[x];
-                const int a = qAlpha(p);
-                if (a == 0) {
-                    continue;
-                }
-                const int diff = (qAbs(qRed(p) - bgR) + qAbs(qGreen(p) - bgG) + qAbs(qBlue(p) - bgB)) / 3;
-                if (diff < 14) {
-                    continue;
-                }
-                const int alpha = qBound(0, diff * 3, 255);
-                blackLine[x] = qRgba(0, 0, 0, alpha);
-                blueLine[x] = qRgba(37, 99, 235, alpha);
-            }
-        }
-
-        m_connectIconOff = QIcon(QPixmap::fromImage(black));
-        m_connectIconOn = QIcon(QPixmap::fromImage(blue));
-    } else {
-        m_connectIconOff = QIcon(":/connect.png");
-        m_connectIconOn = QIcon(":/connect.png");
-    }
+    const QString connectIconPath = QStringLiteral(":/connect_v2.png");
+    const QSize connectCanvasSize(22, 22);
+    const QSize connectContentSize(15, 15);
+    m_connectIconOff.addPixmap(UiIconUtils::pixmap(connectIconPath,
+                                                   connectCanvasSize,
+                                                   connectContentSize,
+                                                   UiIconUtils::BoundsMode::Alpha,
+                                                   QColor(Qt::black)),
+                               QIcon::Normal,
+                               QIcon::Off);
+    m_connectIconOff.addPixmap(UiIconUtils::pixmap(connectIconPath,
+                                                   connectCanvasSize,
+                                                   connectContentSize,
+                                                   UiIconUtils::BoundsMode::Alpha,
+                                                   QColor(QStringLiteral("#9CA3AF"))),
+                               QIcon::Disabled,
+                               QIcon::Off);
+    m_connectIconOn = UiIconUtils::icon(connectIconPath,
+                                        connectCanvasSize,
+                                        connectContentSize,
+                                        UiIconUtils::BoundsMode::Alpha,
+                                         QColor(QStringLiteral("#00C853")));
 
     connect(m_serial, &QSerialPort::errorOccurred, this, &MainWindow::handleSerialError);
+    connect(m_serial, &QSerialPort::readyRead, this, &MainWindow::handleSerialReadyRead);
     m_firmwareUpdater = new FirmwareUpdater(m_serial, this);
     connect(m_firmwareUpdater, &FirmwareUpdater::progressChanged, this, [this](int percent, const QString &status) {
         if (m_firmwareUploadProgress) {
@@ -309,6 +283,9 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_portScanTimer, &QTimer::timeout, this, &MainWindow::refreshPorts);
     m_portScanTimer->start(1000);
+    m_statusPollTimer = new QTimer(this);
+    m_statusPollTimer->setInterval(500);
+    connect(m_statusPollTimer, &QTimer::timeout, this, &MainWindow::readDeviceStatus);
     refreshPorts();
     updateSerialState(false);
     updateChannelAvailability();
@@ -321,6 +298,14 @@ MainWindow::~MainWindow()
     if (m_serial->isOpen()) {
         m_serial->close();
     }
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    if (!m_firmwareUploadActive) {
+        closeSerialPort(true, true);
+    }
+    QMainWindow::closeEvent(event);
 }
 
 void MainWindow::positionParameterActionPanel()
@@ -378,6 +363,24 @@ QString MainWindow::topDisplayModeText(DebugDisplayMode mode)
     return QString();
 }
 
+QColor MainWindow::topDisplayModeColor(DebugDisplayMode mode)
+{
+    switch (mode) {
+    case DebugDisplayMode::CurrentMode:
+        return QColor(0, 180, 0);
+    case DebugDisplayMode::SpeedMode:
+        return QColor(0, 180, 180);
+    case DebugDisplayMode::PositionMode:
+        return QColor(0, 90, 230);
+    case DebugDisplayMode::MotorIdentification:
+    case DebugDisplayMode::EncoderCalibration:
+        return QColor(220, 0, 220);
+    case DebugDisplayMode::MotorReleased:
+        return QColor(17, 24, 39);
+    }
+    return QColor(17, 24, 39);
+}
+
 QString MainWindow::topFaultText(DebugFault fault)
 {
     switch (fault) {
@@ -403,6 +406,8 @@ QString MainWindow::topFaultText(DebugFault fault)
         return QStringLiteral("\u8fc7\u538b");
     case DebugFault::UnderVoltage:
         return QStringLiteral("\u6b20\u538b");
+    case DebugFault::OverSpeed:
+        return QStringLiteral("\u8d85\u901f");
     case DebugFault::OverTemperature:
         return QStringLiteral("\u9ad8\u6e29");
     }
@@ -449,24 +454,27 @@ QWidget *MainWindow::createTopStatusPanel()
     m_topClearFaultButton->setFocusPolicy(Qt::NoFocus);
     m_topClearFaultButton->setFlat(true);
     m_topClearFaultButton->setFixedSize(24, 24);
-    m_topClearFaultButton->setIcon(makeFittedStatusIcon(QStringLiteral(":/top_clear.png"), 18, QSize(20, 20)));
+    m_topClearFaultButton->setIcon(makeFittedStatusIcon(QStringLiteral(":/top_clear.png"), 16, QSize(20, 20)));
     m_topClearFaultButton->setIconSize(QSize(20, 20));
     m_topClearFaultButton->setToolTip(QStringLiteral("\u6e05\u9664\u9519\u8bef"));
     connect(m_topClearFaultButton, &QPushButton::clicked, this, [this]() {
-        m_topDisplayMode = DebugDisplayMode::MotorReleased;
-        setTopFault(DebugFault::None);
+        if (!m_serial || !m_serial->isOpen()) {
+            return;
+        }
+        float confirmedMode = 0.0f;
+        if (writeModeCommand(10, &confirmedMode)) {
+            readDeviceStatus();
+        }
     });
 
-    layout->addWidget(makeCaptionIcon(QStringLiteral(":/top_mode_black.png"),
-                      QStringLiteral("\u5f53\u524d\u6a21\u5f0f")),
-                      0,
-                      Qt::AlignVCenter);
+    m_topModeIcon = makeCaptionIcon(QStringLiteral(":/top_mode_black.png"),
+                                    QStringLiteral("\u5f53\u524d\u6a21\u5f0f"));
+    layout->addWidget(m_topModeIcon, 0, Qt::AlignVCenter);
     layout->addWidget(m_topModeValue, 0, Qt::AlignVCenter);
     layout->addSpacing(20);
-    layout->addWidget(makeCaptionIcon(QStringLiteral(":/top_error.png"),
-                                      QStringLiteral("\u5f53\u524d\u6545\u969c")),
-                      0,
-                      Qt::AlignVCenter);
+    m_topFaultIcon = makeCaptionIcon(QStringLiteral(":/top_error.png"),
+                                     QStringLiteral("\u5f53\u524d\u6545\u969c"));
+    layout->addWidget(m_topFaultIcon, 0, Qt::AlignVCenter);
     layout->addWidget(m_topFaultValue, 0, Qt::AlignVCenter);
     layout->addWidget(m_topClearFaultButton, 0, Qt::AlignVCenter);
 
@@ -489,17 +497,155 @@ void MainWindow::setTopFault(DebugFault fault)
     refreshTopStatusUi();
 }
 
+void MainWindow::applyDeviceStatus(int mode, int error)
+{
+    const int previousMode = m_deviceModeRaw;
+    m_deviceModeRaw = mode;
+    m_deviceErrorRaw = error;
+
+    DebugFault fault = DebugFault::None;
+    if (error >= int(DebugFault::CurrentOffsetError) &&
+        error <= int(DebugFault::OverTemperature)) {
+        fault = static_cast<DebugFault>(error);
+    }
+    setTopFault(fault);
+
+    if (fault == DebugFault::None) {
+        switch (mode) {
+        case 1:
+            setTopDisplayMode(DebugDisplayMode::CurrentMode);
+            break;
+        case 2:
+            setTopDisplayMode(DebugDisplayMode::SpeedMode);
+            break;
+        case 3:
+            setTopDisplayMode(DebugDisplayMode::PositionMode);
+            break;
+        case 4:
+            setTopDisplayMode(DebugDisplayMode::MotorIdentification);
+            break;
+        case 5:
+            setTopDisplayMode(DebugDisplayMode::EncoderCalibration);
+            break;
+        default:
+            setTopDisplayMode(DebugDisplayMode::MotorReleased);
+            break;
+        }
+    }
+
+    if (fault != DebugFault::None) {
+        // A fault invalidates any calibration that was in progress.
+        m_lastCalibrationMode = 0;
+    } else if (mode == 4 || mode == 5) {
+        m_lastCalibrationMode = mode;
+    }
+
+    if (mode == 0 || fault != DebugFault::None) {
+        m_debugRunLocked = false;
+        if (m_sweepRunning) {
+            // The firmware drops the excitation on its own; this only realigns
+            // the page so the operator sees the sweep has ended.
+            m_sweepRunning = false;
+            resetSweepUi(false, QStringLiteral("扫频已中止"));
+        }
+        if (previousMode == 1) {
+            syncParameterUiValueByKey(QStringLiteral("current ref"), 0.0);
+            if (m_serial && m_serial->isOpen() && !m_paramExchangeActive) {
+                sendParameterWrite(0x0135, 0.0f);
+            }
+        } else if (previousMode == 2) {
+            syncParameterUiValueByKey(QStringLiteral("speed ref"), 0.0);
+            if (m_serial && m_serial->isOpen() && !m_paramExchangeActive) {
+                sendParameterWrite(0x0129, 0.0f);
+            }
+        }
+        if (m_lastCalibrationMode != 0 && fault == DebugFault::None) {
+            const int completedMode = m_lastCalibrationMode;
+            m_lastCalibrationMode = 0;
+            syncCalibrationResultsForMode(completedMode);
+        }
+    } else if (mode >= 1 && mode <= 5) {
+        m_debugRunLocked = true;
+    }
+
+    updateDebugRunStopState();
+}
+
+void MainWindow::updateDebugRunStopState()
+{
+    if (m_debugRunButton) {
+        m_debugRunButton->setEnabled(!m_debugRunLocked && m_deviceModeRaw == 0 && m_deviceErrorRaw == 0);
+        m_debugRunButton->setProperty("locked", m_debugRunLocked);
+        m_debugRunButton->style()->unpolish(m_debugRunButton);
+        m_debugRunButton->style()->polish(m_debugRunButton);
+    }
+    if (m_debugStopButton) {
+        m_debugStopButton->setEnabled(m_serial && m_serial->isOpen() && m_deviceModeRaw != 0);
+    }
+}
+
 void MainWindow::refreshTopStatusUi()
 {
     const DebugDisplayMode visibleMode = (m_topFault == DebugFault::None)
                                              ? m_topDisplayMode
                                              : DebugDisplayMode::MotorReleased;
+    const bool breathing = (visibleMode != DebugDisplayMode::MotorReleased);
+    if (m_topStatusBreathTimer) {
+        if (breathing && !m_topStatusBreathTimer->isActive()) {
+            m_topStatusBreathTimer->start();
+        } else if (!breathing && m_topStatusBreathTimer->isActive()) {
+            m_topStatusBreathTimer->stop();
+            m_topStatusBreathPhase = 0;
+        }
+    }
 
     if (m_topModeValue) {
-        m_topModeValue->setText(topDisplayModeText(visibleMode));
+        const QString text = topDisplayModeText(visibleMode);
+        if (m_topModeValue->text() != text) {
+            m_topModeValue->setText(text);
+        }
     }
     if (m_topFaultValue) {
-        m_topFaultValue->setText(topFaultText(m_topFault));
+        const QString text = topFaultText(m_topFault);
+        if (m_topFaultValue->text() != text) {
+            m_topFaultValue->setText(text);
+        }
+    }
+    if (m_topModeIcon) {
+        qreal opacity = 1.0;
+        if (breathing) {
+            const int mirroredPhase = m_topStatusBreathPhase <= 12
+                                          ? m_topStatusBreathPhase
+                                          : 24 - m_topStatusBreathPhase;
+            opacity = 0.05 + qreal(mirroredPhase) / 12.0 * 0.95;
+        }
+        const QColor modeColor = topDisplayModeColor(visibleMode);
+        const QString key = QStringLiteral("mode:%1:%2,%3,%4")
+                                .arg(int(opacity * 1000.0))
+                                .arg(modeColor.red())
+                                .arg(modeColor.green())
+                                .arg(modeColor.blue());
+        if (m_topModeIcon->property("pixmapKey").toString() != key) {
+            m_topModeIcon->setPixmap(makeTintedStatusPixmap(QStringLiteral(":/top_mode_black.png"),
+                                                            16,
+                                                            QSize(18, 18),
+                                                            modeColor,
+                                                            opacity));
+            m_topModeIcon->setProperty("pixmapKey", key);
+        }
+    }
+    if (m_topFaultIcon) {
+        const QColor color = (m_topFault == DebugFault::None)
+                                 ? QColor(17, 24, 39)
+                                 : QColor(220, 38, 38);
+        const QString key = QStringLiteral("fault:%1,%2,%3").arg(color.red()).arg(color.green()).arg(color.blue());
+        if (m_topFaultIcon->property("pixmapKey").toString() != key) {
+            m_topFaultIcon->setPixmap(makeTintedStatusPixmap(QStringLiteral(":/top_error.png"),
+                                                             16,
+                                                             QSize(18, 18),
+                                                             color));
+            m_topFaultIcon->setProperty("pixmapKey", key);
+        }
     }
 }
 

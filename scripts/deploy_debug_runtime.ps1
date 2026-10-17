@@ -15,6 +15,7 @@ $runtimeFiles = @(
     (Join-Path $qtBin 'Qt6Gui.dll'),
     (Join-Path $qtBin 'Qt6Widgets.dll'),
     (Join-Path $qtBin 'Qt6SerialPort.dll'),
+    (Join-Path $qtBin 'Qt6PrintSupport.dll'),
     (Join-Path $mingwBin 'libgcc_s_seh-1.dll'),
     (Join-Path $mingwBin 'libstdc++-6.dll'),
     (Join-Path $mingwBin 'libwinpthread-1.dll')

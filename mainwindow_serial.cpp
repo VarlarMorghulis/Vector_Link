@@ -1,9 +1,10 @@
 ﻿#include "mainwindow.h"
 
+#include "styledmessagedialog.h"
+
 #include <QFrame>
 #include <QGridLayout>
 #include <QIODevice>
-#include <QMessageBox>
 #include <QSignalBlocker>
 #include <QSerialPortInfo>
 #include <QTimer>
@@ -53,6 +54,10 @@ QWidget *MainWindow::createSerialPanel()
 
 void MainWindow::refreshPorts()
 {
+    if (m_firmwareUploadActive) {
+        return;
+    }
+
     const QString current = m_portCombo ? m_portCombo->currentData().toString() : QString();
     QStringList texts;
     QStringList data;
@@ -113,14 +118,13 @@ void MainWindow::refreshPorts()
 void MainWindow::toggleSerial()
 {
     if (m_serial->isOpen()) {
-        closeSerialPort(true);
-        updateSerialState(false);
+        closeSerialPort(true, true);
         m_serialDisconnectWarningShown = false;
         return;
     }
 
     if (m_portCombo->currentData().toString().isEmpty()) {
-        QMessageBox::information(this,
+        StyledMessageDialog::information(this,
                                  QString::fromUtf8("\xE8\xBF\x9E\xE6\x8E\xA5\xE6\x8F\x90\xE7\xA4\xBA"),
                                  QString::fromUtf8("\xE6\x9C\xAA\xE6\xA3\x80\xE6\xB5\x8B\xE5\x88\xB0\xE8\xAE\xBE\xE5\xA4\x87\xEF\xBC\x8C\xE8\xAF\xB7\xE8\xBF\x9E\xE6\x8E\xA5\xE8\xAE\xBE\xE5\xA4\x87\xE5\x90\x8E\xE9\x87\x8D\xE8\xAF\x95\xE3\x80\x82"));
         return;
@@ -134,7 +138,7 @@ void MainWindow::toggleSerial()
     m_serial->setFlowControl(QSerialPort::NoFlowControl);
 
     if (!m_serial->open(QIODevice::ReadWrite)) {
-        QMessageBox::warning(this,
+        StyledMessageDialog::warning(this,
                              QString::fromUtf8("\xE8\xBF\x9E\xE6\x8E\xA5\xE6\x8F\x90\xE7\xA4\xBA"),
                              QString::fromUtf8("\xE6\x9C\xAA\xE8\x83\xBD\xE8\xBF\x9E\xE6\x8E\xA5\xE8\xAE\xBE\xE5\xA4\x87\xEF\xBC\x8C\xE8\xAF\xB7\xE6\xA3\x80\xE6\x9F\xA5 USB \xE8\xBF\x9E\xE6\x8E\xA5\xE5\x90\x8E\xE9\x87\x8D\xE8\xAF\x95\xE3\x80\x82"));
         updateSerialState(false);
@@ -147,7 +151,16 @@ void MainWindow::toggleSerial()
     m_expectedSerialClose = false;
     m_serialDisconnectWarningShown = false;
     m_paramRxBuffer.clear();
+    m_paramResponses.clear();
+    m_statusPollPending = false;
     updateSerialState(true);
+    readDeviceStatus();
+    if (m_statusPollTimer) {
+        m_statusPollTimer->start();
+    }
+    if (m_debugPanelsInitialized) {
+        queryWaveCapabilities();
+    }
 }
 
 void MainWindow::handleSerialError(QSerialPort::SerialPortError error)
@@ -155,6 +168,7 @@ void MainWindow::handleSerialError(QSerialPort::SerialPortError error)
     if (error == QSerialPort::NoError ||
         error == QSerialPort::TimeoutError ||
         error == QSerialPort::NotOpenError ||
+        m_firmwareUploadActive ||
         m_expectedSerialClose) {
         return;
     }
@@ -175,28 +189,59 @@ void MainWindow::handleSerialError(QSerialPort::SerialPortError error)
 
 void MainWindow::updateSerialState(bool connected)
 {
+    m_serialConnectionEstablished = connected;
     m_connectButton->setIcon(connected ? m_connectIconOn : m_connectIconOff);
     m_connectButton->setEnabled(connected || !m_portCombo->currentData().toString().isEmpty());
     m_portCombo->setEnabled(!connected);
+    updateDebugRunStopState();
+    updateWaveControlStates();
 }
 
-void MainWindow::closeSerialPort(bool expectedClose)
+void MainWindow::closeSerialPort(bool expectedClose, bool requestMotorDisable)
 {
+    if (m_serialCloseInProgress) {
+        return;
+    }
+    m_serialCloseInProgress = true;
     m_expectedSerialClose = expectedClose;
+    if (requestMotorDisable &&
+        m_serialConnectionEstablished &&
+        m_serial &&
+        m_serial->isOpen() &&
+        !m_firmwareUploadActive) {
+        float confirmedMode = 0.0f;
+        (void)sendParameterWriteConfirmed(0x0000, 0.0f, &confirmedMode);
+    }
+    stopWaveStreaming(m_serial && m_serial->isOpen());
     if (m_serial->isOpen()) {
         m_serial->setDataTerminalReady(false);
         m_serial->setRequestToSend(false);
         m_serial->clear();
         m_serial->close();
     }
+    if (m_statusPollTimer) {
+        m_statusPollTimer->stop();
+	}
+    m_paramResponses.clear();
+    m_statusPollPending = false;
+    applyDeviceStatus(0, 0);
+    if (m_sweepRunning) {
+        m_sweepRunning = false;
+        resetSweepUi(false, QStringLiteral("设备连接已断开，扫频中止"));
+    }
+    updateSerialState(false);
+    if (m_waveTemperatureBar) {
+        m_waveTemperatureBar->setAvailable(false);
+    }
 
-    if (expectedClose) {
+	if (expectedClose) {
         QTimer::singleShot(0, this, [this]() {
             m_expectedSerialClose = false;
         });
     } else {
         m_expectedSerialClose = false;
     }
+    m_serialCloseInProgress = false;
 }
 
 void MainWindow::handleUnexpectedSerialDisconnect()
@@ -207,7 +252,8 @@ void MainWindow::handleUnexpectedSerialDisconnect()
 
     closeSerialPort(false);
     m_paramRxBuffer.clear();
-    updateSerialState(false);
+    m_paramResponses.clear();
+    m_statusPollPending = false;
 
     if (m_serialDisconnectWarningShown) {
         return;
@@ -215,7 +261,7 @@ void MainWindow::handleUnexpectedSerialDisconnect()
 
     m_serialDisconnectWarningShown = true;
     QTimer::singleShot(0, this, [this]() {
-        QMessageBox::warning(this,
+        StyledMessageDialog::warning(this,
                              QString::fromUtf8("\xE8\xAE\xBE\xE5\xA4\x87\xE8\xBF\x9E\xE6\x8E\xA5\xE5\xB7\xB2\xE6\x96\xAD\xE5\xBC\x80"),
                              QString::fromUtf8("\xE6\xA3\x80\xE6\xB5\x8B\xE5\x88\xB0\xE8\xAE\xBE\xE5\xA4\x87\xE6\x96\xAD\xE5\xBC\x80\xEF\xBC\x8C\xE8\xAF\xB7\xE6\xA3\x80\xE6\x9F\xA5 USB \xE8\xBF\x9E\xE6\x8E\xA5\xE5\x90\x8E\xE9\x87\x8D\xE6\x96\xB0\xE8\xBF\x9E\xE6\x8E\xA5\xE3\x80\x82"));
     });

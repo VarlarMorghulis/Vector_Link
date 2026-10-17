@@ -9,12 +9,19 @@
         <file alias="nav_debug.png">nav_debug.png</file>
         <file alias="nav_firmware.png">nav_firmware.png</file>
         <file alias="nav_setting.png">nav_setting.png</file>
-        <file alias="connect.png">connect.png</file>
+        <file alias="nav_analyze.png">nav_analyze.png</file>
+        <file alias="save.png">save.png</file>
+        <file alias="connect_v2.png">connect_v2.png</file>
+        <file alias="cursor.png">cursor.png</file>
         <file alias="download.png">download.png</file>
         <file alias="cancel.png">cancel.png</file>
         <file alias="upload.png">upload.png</file>
-        <file alias="param_explain.png">param_explain.png</file>
-        <file alias="param_menu_gear.png">param_menu_gear.png</file>
+        <file alias="param_explain_v3.png">param_explain_v3.png</file>
+        <file alias="dialog_warning.png">dialog_warning.png</file>
+        <file alias="dialog_info.png">dialog_info.png</file>
+        <file alias="dialog_warning_grey.png">dialog_warning_grey.png</file>
+        <file alias="dialog_info_grey.png">dialog_info_grey.png</file>
+        <file alias="parameter_setting_green.png">parameter_setting_green.png</file>
         <file alias="debug_left.png">debug_left.png</file>
         <file alias="debug_right.png">debug_right.png</file>
         <file alias="debug_mode.png">debug_mode.png</file>
@@ -23,6 +30,8 @@
         <file alias="debug_correct.png">debug_correct.png</file>
         <file alias="debug_wrong.png">debug_wrong.png</file>
         <file alias="debug_slider_motor.png">debug_slider_motor.png</file>
+        <file alias="debug_slider_motor_padded.png">debug_slider_motor_padded.png</file>
+        <file alias="debug_zero.png">debug_zero.png</file>
         <file alias="top_mode_black.png">top_mode_black.png</file>
         <file alias="top_error.png">top_error.png</file>
         <file alias="top_clear.png">top_clear.png</file>
@@ -39,6 +48,15 @@
         <file alias="down.png">down.png</file>
         <file alias="combo_arrow_down2.png">combo_arrow_down2.png</file>
         <file alias="combo_arrow.svg">combo_arrow.svg</file>
+        <file alias="wave_auto_scale.png">wave_auto_scale.png</file>
+        <file alias="wave_zoom_horizontal.png">wave_zoom_horizontal.png</file>
+        <file alias="wave_zoom_vertical.png">wave_zoom_vertical.png</file>
+        <file alias="wave_run.png">wave_run.png</file>
+        <file alias="wave_clear.png">wave_clear.png</file>
+        <file alias="wave_select.png">wave_select.png</file>
+        <file alias="wave_visible.png">wave_visible.png</file>
+        <file alias="wave_hidden.png">wave_hidden.png</file>
+        <file alias="wave_legend.png">wave_legend.png</file>
         <file alias="firmwares/Vector Mini G431.hex">firmwares/Vector Mini G431.hex</file>
     </qresource>
 </RCC>

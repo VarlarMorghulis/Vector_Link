@@ -25,8 +25,8 @@ constexpr quint8 OpFwReboot = 0x34;
 constexpr quint8 OpFwAbort = 0x35;
 constexpr quint8 OpFwEnterBoot = 0x36;
 
-constexpr quint32 AppBase = 0x08008000;
-constexpr quint32 AppImageEnd = 0x0801BFE0;
+constexpr quint32 AppBase = 0x08005000;
+constexpr quint32 AppImageEnd = 0x0801D7E0;
 constexpr int DataChunkSize = 48;
 constexpr quint16 Stm32VendorId = 0x0483;
 constexpr quint16 Stm32CdcProductId = 0x5740;
@@ -143,7 +143,7 @@ bool FirmwareUpdater::uploadHexFile(const QString &path, QString *errorMessage)
     }
 
     const QString originalPort = m_serial->portName();
-    emit progressChanged(1, "Entering bootloader");
+    emit progressChanged(1, "Entering bootloader, USB reconnect is normal");
     const bool enterAcked = requestBootloaderEntry();
     m_serial->flush();
     waitWithEvents(200);
@@ -158,7 +158,7 @@ bool FirmwareUpdater::uploadHexFile(const QString &path, QString *errorMessage)
         return false;
     }
 
-    emit progressChanged(3, "Waiting for bootloader");
+    emit progressChanged(3, "Waiting for bootloader USB");
     if (!reconnectDevice(originalPort, errorMessage)) {
         return false;
     }
@@ -340,7 +340,7 @@ bool FirmwareUpdater::parseHexFile(const QString &path, FirmwareImage *image, QS
     const quint32 maxAddr = bytes.lastKey();
     if (minAddr != AppBase) {
         if (errorMessage) {
-            *errorMessage = "Firmware HEX must start at 0x08008000.";
+            *errorMessage = "Firmware HEX must start at 0x08005000.";
         }
         return false;
     }

@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "uiiconutils.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -6,113 +7,8 @@
 #include <QFrame>
 #include <QLayout>
 #include <QPushButton>
-#include <QScreen>
 #include <QStyle>
-#include <QTimer>
 #include <QVBoxLayout>
-
-#ifdef Q_OS_WIN
-#include <atomic>
-#include <chrono>
-#include <memory>
-#include <thread>
-#include <windows.h>
-
-namespace {
-class StartupPopupSuppressor
-{
-public:
-    StartupPopupSuppressor()
-        : m_running(true)
-        , m_thread([this]() { run(); })
-    {
-    }
-
-    ~StartupPopupSuppressor()
-    {
-        m_running = false;
-        if (m_thread.joinable()) {
-            m_thread.join();
-        }
-    }
-
-private:
-    static BOOL CALLBACK enumWindowsProc(HWND hwnd, LPARAM lParam)
-    {
-        auto *self = reinterpret_cast<StartupPopupSuppressor *>(lParam);
-        DWORD processId = 0;
-        GetWindowThreadProcessId(hwnd, &processId);
-        if (processId != GetCurrentProcessId() || !IsWindowVisible(hwnd)) {
-            return TRUE;
-        }
-
-        wchar_t className[128] = {};
-        GetClassNameW(hwnd, className, 128);
-        if (wcsstr(className, L"QWindowIcon") == nullptr) {
-            return TRUE;
-        }
-
-        RECT rect = {};
-        if (!GetWindowRect(hwnd, &rect)) {
-            return TRUE;
-        }
-
-        const int width = rect.right - rect.left;
-        const int height = rect.bottom - rect.top;
-        if (width > 0 && width <= 320 && height > 0 && height <= 240) {
-            SetWindowPos(hwnd,
-                         nullptr,
-                         -20000,
-                         -20000,
-                         0,
-                         0,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            ShowWindow(hwnd, SW_HIDE);
-        }
-        return TRUE;
-    }
-
-    void run()
-    {
-        while (m_running) {
-            EnumWindows(enumWindowsProc, reinterpret_cast<LPARAM>(this));
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-    }
-
-    std::atomic_bool m_running;
-    std::thread m_thread;
-};
-
-std::unique_ptr<StartupPopupSuppressor> g_startupPopupSuppressor;
-
-void beginWinStartupPopupSuppression()
-{
-    if (!g_startupPopupSuppressor) {
-        g_startupPopupSuppressor = std::make_unique<StartupPopupSuppressor>();
-    }
-}
-
-void endWinStartupPopupSuppression()
-{
-    g_startupPopupSuppressor.reset();
-}
-}
-#endif
-
-void MainWindow::beginStartupPopupSuppression()
-{
-#ifdef Q_OS_WIN
-    beginWinStartupPopupSuppression();
-#endif
-}
-
-void MainWindow::endStartupPopupSuppression()
-{
-#ifdef Q_OS_WIN
-    endWinStartupPopupSuppression();
-#endif
-}
 
 QWidget *MainWindow::createRail()
 {
@@ -124,11 +20,13 @@ QWidget *MainWindow::createRail()
     layout->setContentsMargins(0, 0, 0, 12);
     layout->setSpacing(2);
 
-    const QStringList icons = {":/nav_firmware.png", ":/nav_debug.png", ":/nav_config.png", ":/nav_setting.png"};
+    const QStringList icons = {":/nav_firmware.png", ":/nav_debug.png", ":/nav_config.png",
+                               ":/nav_analyze.png", ":/nav_setting.png"};
     const QStringList tips = {
         QStringLiteral("\u56fa\u4ef6"),
         QStringLiteral("\u53c2\u6570"),
         QStringLiteral("\u8c03\u8bd5"),
+        QStringLiteral("\u5206\u6790"),
         QStringLiteral("\u8bbe\u5b9a"),
     };
     for (int i = 0; i < icons.size(); ++i) {
@@ -156,10 +54,12 @@ QWidget *MainWindow::createRail()
 QPushButton *MainWindow::makeModeButton(const QString &iconPath, bool active)
 {
     auto *button = new QPushButton;
-    button->setIcon(QIcon(iconPath));
-    button->setIconSize(iconPath.contains("nav_debug") || iconPath.contains("nav_setting")
-                            ? QSize(24, 24)
-                            : QSize(28, 28));
+    const QSize iconSize = iconPath.contains("nav_debug") || iconPath.contains("nav_setting") ||
+                                   iconPath.contains("nav_analyze")
+                               ? QSize(24, 24)
+                               : QSize(28, 28);
+    button->setIcon(UiIconUtils::icon(iconPath, iconSize, iconSize));
+    button->setIconSize(iconSize);
     button->setProperty("modeButton", true);
     button->setProperty("active", active);
     button->setCursor(Qt::PointingHandCursor);
@@ -182,7 +82,7 @@ void MainWindow::styleApp()
 {
     qApp->setStyleSheet(R"(
         QMainWindow, QWidget {
-            background: #f4f7fb;
+            background: #ffffff;
             color: #111827;
             font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
             font-size: 12px;
@@ -223,14 +123,24 @@ void MainWindow::styleApp()
             margin: 0;
         }
         QPushButton#topClearFaultButton:hover {
-            background: #eef4ff;
+            background: transparent;
         }
-        #leftPanel, #card {
+        #leftPanel {
+            background: transparent;
+            border: none;
+            border-radius: 0;
+        }
+        #card {
             background: #ffffff;
-            border: 1px solid #dce5f1;
-            border-radius: 8px;
+            border: 1px solid #d1d5db;
+            border-radius: 7px;
         }
         #parameterPanel {
+            background: transparent;
+            border: none;
+            border-radius: 0;
+        }
+        #analysisPanel {
             background: transparent;
             border: none;
             border-radius: 0;
@@ -295,16 +205,21 @@ void MainWindow::styleApp()
         QPushButton[firmwareIconButton="true"] {
             border: 1px solid #d1d5db;
             border-radius: 4px;
-            background: #f3f4f6;
+            background: transparent;
             padding: 0;
         }
         QPushButton[firmwareIconButton="true"]:hover {
-            background: #e5e7eb;
+            background: transparent;
+        }
+        QPushButton#firmwareSecondaryButton {
+            background: transparent;
+        }
+        QPushButton#firmwareSecondaryButton:hover {
+            background: transparent;
         }
         #parameterMenuPanel {
             background: transparent;
             border: none;
-            border-right: 1px solid #dce5f1;
             border-radius: 0;
         }
         QPushButton#parameterMenuItem {
@@ -317,27 +232,43 @@ void MainWindow::styleApp()
             font-size: 15px;
         }
         QPushButton#parameterMenuItem:hover {
-            background: #ffffff;
-            border-color: #bfdbfe;
+            background: transparent;
+            border-color: #1E503C;
         }
         QPushButton#parameterMenuItem[active="true"] {
             background: #ffffff;
             border-color: #111827;
         }
+        #parameterEditorFrame {
+            background: #ffffff;
+            border: 1px solid #d1d5db;
+            border-radius: 7px;
+        }
         #parameterEditor {
             background: transparent;
+            border: none;
+            border-radius: 0;
+        }
+        #parameterEditorPage {
+            background: #ffffff;
+            border: none;
         }
         #paramEditLabel {
             color: #111827;
             font-size: 13px;
+            background: #ffffff;
+        }
+        QWidget#parameterGroupSection {
+            background: #ffffff;
+            border: none;
         }
         QFrame#parameterGroupBox {
-            background: transparent;
-            border: 1px solid #d7e0ec;
-            border-radius: 4px;
+            background: #ffffff;
+            border: 1px solid #d1d5db;
+            border-radius: 7px;
         }
         QLabel#parameterGroupTitle {
-            background: transparent;
+            background: #ffffff;
             color: #111827;
             font-size: 13px;
             font-weight: 700;
@@ -350,16 +281,34 @@ void MainWindow::styleApp()
             color: #111827;
             padding: 1px 6px;
         }
+        QLabel#paramFixedValue[editable="false"] {
+            color: #94a3b8;
+        }
         QLineEdit#paramEditInput {
             border: none;
             border-radius: 0;
-            background: #ffffff;
+            background: transparent;
             padding: 0;
             min-height: 18px;
+        }
+        QLineEdit#paramEditInput[editable="false"] {
+            color: #94a3b8;
         }
         QWidget#paramNumericEditor {
             background: transparent;
             border: none;
+        }
+        QWidget#paramComboEditor,
+        QWidget#paramFixedEditor,
+        QWidget#paramBinaryChoiceEditor,
+        QWidget#paramBinaryChoicePanel,
+        QWidget#paramStepButtons,
+        QPushButton#paramStepButton,
+        QPushButton#paramUploadButton,
+        QPushButton#paramExplainButton,
+        QLabel#paramBinaryChoiceIcon,
+        QLabel#paramInputUnit {
+            background: transparent;
         }
         QWidget#paramInputFrame {
             border: 1px solid #d7e0ec;
@@ -391,7 +340,7 @@ void MainWindow::styleApp()
             max-height: 11px;
         }
         QPushButton#paramStepButton:hover {
-            background: #eef4ff;
+            background: transparent;
         }
         QPushButton#paramUploadButton,
         QPushButton#paramExplainButton {
@@ -407,7 +356,7 @@ void MainWindow::styleApp()
         }
         QPushButton#paramUploadButton:hover,
         QPushButton#paramExplainButton:hover {
-            background: #eef4ff;
+            background: transparent;
         }
         QScrollArea#debugModeTabScroll, QScrollArea#debugParamScroll {
             background: transparent;
@@ -442,8 +391,8 @@ void MainWindow::styleApp()
         }
         QWidget#debugParamBox {
             background: #ffffff;
-            border: 1px solid #dce5f1;
-            border-radius: 6px;
+            border: 1px solid #d1d5db;
+            border-radius: 7px;
         }
         QWidget#debugParamPage,
         QScrollArea#debugParamScroll QWidget,
@@ -460,11 +409,11 @@ void MainWindow::styleApp()
             color: #111827;
             text-align: left;
             font-size: 10px;
-            min-height: 16px;
-            max-height: 16px;
+            min-height: 20px;
+            max-height: 20px;
         }
         QPushButton#debugModeTab:hover {
-            background: #f1f5f9;
+            background: transparent;
             border-left-color: #cbd5e1;
         }
         QPushButton#debugModeTab[active="true"] {
@@ -473,6 +422,7 @@ void MainWindow::styleApp()
             font-weight: 600;
         }
         QPushButton#debugModeTabScrollButton,
+        QPushButton#debugParamZeroButton,
         QPushButton#debugParamUploadButton,
         QPushButton#debugParamExplainButton,
         QPushButton#debugRunStopButton {
@@ -483,10 +433,25 @@ void MainWindow::styleApp()
             margin: 0;
         }
         QPushButton#debugModeTabScrollButton:hover,
+        QPushButton#debugParamZeroButton:hover,
         QPushButton#debugParamUploadButton:hover,
-        QPushButton#debugParamExplainButton:hover,
-        QPushButton#debugRunStopButton:hover {
-            background: #eef4ff;
+        QPushButton#debugParamExplainButton:hover {
+            background: transparent;
+        }
+        QPushButton#debugRunStopButton:disabled {
+            background: transparent;
+        }
+        QToolButton#bodeCursorButton {
+            border: none;
+            border-radius: 0;
+            background: transparent;
+            padding: 0;
+            margin: 0;
+        }
+        QToolButton#bodeCursorButton:hover,
+        QToolButton#bodeCursorButton:checked,
+        QToolButton#bodeCursorButton:pressed {
+            background: transparent;
         }
         QWidget#debugParamChoicePanel {
             background: transparent;
@@ -517,6 +482,11 @@ void MainWindow::styleApp()
             padding: 0;
             color: #111827;
             min-height: 18px;
+        }
+        QLineEdit#debugParamInput[editable="false"],
+        QComboBox#debugParamCombo[editable="false"],
+        QComboBox#debugParamCombo:disabled {
+            color: #94a3b8;
         }
         QComboBox#debugParamCombo::drop-down {
             border: none;
@@ -553,7 +523,7 @@ void MainWindow::styleApp()
             border: none;
             border-radius: 0;
             background: transparent;
-            image: url(:/debug_slider_motor.png);
+            image: url(:/debug_slider_motor_padded.png);
         }
         QComboBox#paramEditCombo {
             border: 1px solid #d7e0ec;
@@ -562,6 +532,10 @@ void MainWindow::styleApp()
             padding: 1px 24px 1px 6px;
             min-height: 22px;
             max-height: 24px;
+        }
+        QComboBox#paramEditCombo[editable="false"],
+        QComboBox#paramEditCombo:disabled {
+            color: #94a3b8;
         }
         #serialPanel {
             background: transparent;
@@ -574,6 +548,7 @@ void MainWindow::styleApp()
             color: #111827;
         }
         #portHint {
+            background: transparent;
             font-size: 12px;
             font-weight: 400;
             color: #111827;
@@ -594,8 +569,8 @@ void MainWindow::styleApp()
             color: #1f2937;
         }
         QPushButton:hover {
-            background: #eef4ff;
-            border-color: #bfdbfe;
+            background: transparent;
+            border-color: #1E503C;
         }
         #parameterActionPanel {
             background: transparent;
@@ -616,7 +591,7 @@ void MainWindow::styleApp()
             color: #64748b;
         }
         QPushButton[modeButton="true"]:hover {
-            background: #f1f5f9;
+            background: transparent;
             border-left-color: #cbd5e1;
             color: #111827;
         }
@@ -777,6 +752,14 @@ void MainWindow::ensureDebugPanelsCreated()
             }
             oldPlotPanel->deleteLater();
         }
+        if (layout) {
+            // Keep the fixed-width debug controls at their preferred size and
+            // let the waveform panel consume the remaining width. Retaining
+            // the placeholder's 1:2 stretch ratio overflows on high-DPI or
+            // narrower screens because the controls have a 500 px minimum.
+            layout->setStretch(layout->indexOf(newLeftPanel), 0);
+            layout->setStretch(layout->indexOf(newPlotPanel), 1);
+        }
     }
 
     m_leftPanel = newLeftPanel;
@@ -787,90 +770,13 @@ void MainWindow::ensureDebugPanelsCreated()
 
 void MainWindow::preloadDeferredPages()
 {
-    const bool hiddenStartupPreload = !isVisible();
-#ifdef Q_OS_WIN
-    if (hiddenStartupPreload) {
-        beginWinStartupPopupSuppression();
-    }
-#endif
-
-    const QPoint originalPos = pos();
-    if (hiddenStartupPreload) {
-        move(-10000, -10000);
-    }
-
     const bool wasUpdatesEnabled = updatesEnabled();
     setUpdatesEnabled(false);
     ensureParameterPanelCreated();
     ensureDebugPanelsCreated();
+    ensureAnalysisPanelCreated();
     setMode(0);
     setUpdatesEnabled(wasUpdatesEnabled);
-
-    if (hiddenStartupPreload) {
-        if (auto *targetScreen = screen()) {
-            const QRect area = targetScreen->availableGeometry();
-            move(area.center() - rect().center());
-        } else {
-            move(originalPos);
-        }
-#ifdef Q_OS_WIN
-        QTimer::singleShot(1800, this, []() {
-            endWinStartupPopupSuppression();
-        });
-#endif
-    }
-}
-
-void MainWindow::preloadDeferredPagesAsync(std::function<void()> finished)
-{
-    const bool hiddenStartupPreload = !isVisible();
-#ifdef Q_OS_WIN
-    if (hiddenStartupPreload) {
-        beginWinStartupPopupSuppression();
-    }
-#endif
-
-    const QPoint originalPos = pos();
-    if (hiddenStartupPreload) {
-        move(-10000, -10000);
-    }
-
-    const bool wasUpdatesEnabled = updatesEnabled();
-    if (hiddenStartupPreload) {
-        setUpdatesEnabled(false);
-    }
-
-    auto finishPreload = [this, hiddenStartupPreload, originalPos, wasUpdatesEnabled, finished = std::move(finished)]() mutable {
-        if (hiddenStartupPreload) {
-            setMode(0);
-            setUpdatesEnabled(wasUpdatesEnabled);
-        }
-
-        if (hiddenStartupPreload) {
-            if (auto *targetScreen = screen()) {
-                const QRect area = targetScreen->availableGeometry();
-                move(area.center() - rect().center());
-            } else {
-                move(originalPos);
-            }
-        }
-
-        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
-        if (finished) {
-            finished();
-        }
-    };
-
-    QTimer::singleShot(0, this, [this, finishPreload = std::move(finishPreload)]() mutable {
-        ensureParameterPanelCreated();
-        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
-
-        QTimer::singleShot(160, this, [this, finishPreload = std::move(finishPreload)]() mutable {
-            ensureDebugPanelsCreated();
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
-            finishPreload();
-        });
-    });
 }
 
 void MainWindow::setMode(int index)
@@ -878,11 +784,15 @@ void MainWindow::setMode(int index)
     const bool firmwareMode = (index == 0);
     const bool debugMode = (index == 2);
     const bool parameterMode = (index == 1);
+    const bool analysisMode = (index == 3);
     if (parameterMode) {
         ensureParameterPanelCreated();
     }
     if (debugMode) {
         ensureDebugPanelsCreated();
+    }
+    if (analysisMode) {
+        ensureAnalysisPanelCreated();
     }
     if (m_leftPanel) {
         m_leftPanel->setVisible(debugMode);
@@ -896,8 +806,11 @@ void MainWindow::setMode(int index)
     if (m_parameterPanel) {
         m_parameterPanel->setVisible(parameterMode);
     }
+    if (m_analysisPanel) {
+        m_analysisPanel->setVisible(analysisMode);
+    }
     if (m_emptyPanel) {
-        m_emptyPanel->setVisible(!firmwareMode && !parameterMode && !debugMode);
+        m_emptyPanel->setVisible(!firmwareMode && !parameterMode && !debugMode && !analysisMode);
     }
     positionParameterActionPanel();
 }

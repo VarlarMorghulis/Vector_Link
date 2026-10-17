@@ -1,0 +1,112 @@
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+$portable = Join-Path $root 'outputs\Vector_Link_Portable'
+$payloadZip = Join-Path $root 'outputs\Vector_Link_payload.zip'
+$iconPath = Join-Path $root 'outputs\launcher_motor.ico'
+$launcherSource = Join-Path $PSScriptRoot 'Vector_LinkLauncher.cs'
+$desktopExe = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Vector_Link.exe'
+$logoPath = Join-Path $root 'resources\launcher_motor.png'
+
+if (!(Test-Path -LiteralPath (Join-Path $portable 'Vector_Link.exe'))) {
+    throw "Portable application is missing: $portable"
+}
+if (!(Test-Path -LiteralPath $logoPath)) {
+    throw "Launcher logo is missing: $logoPath"
+}
+
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+$source = [System.Drawing.Image]::FromFile($logoPath)
+$sizes = @(16, 32, 48, 64, 128, 256)
+$pngs = New-Object System.Collections.Generic.List[byte[]]
+try {
+    foreach ($size in $sizes) {
+        $bitmap = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $graphics.Clear([System.Drawing.Color]::Transparent)
+            $graphics.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+            $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+            $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+            $graphics.DrawImage($source, 0, 0, $size, $size)
+        } finally {
+            $graphics.Dispose()
+        }
+        $stream = New-Object System.IO.MemoryStream
+        try {
+            $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
+            $pngs.Add($stream.ToArray())
+        } finally {
+            $stream.Dispose()
+            $bitmap.Dispose()
+        }
+    }
+} finally {
+    $source.Dispose()
+}
+
+$iconStream = [System.IO.File]::Create($iconPath)
+$writer = New-Object System.IO.BinaryWriter $iconStream
+try {
+    $writer.Write([UInt16]0)
+    $writer.Write([UInt16]1)
+    $writer.Write([UInt16]$pngs.Count)
+    $offset = 6 + 16 * $pngs.Count
+    for ($i = 0; $i -lt $pngs.Count; $i++) {
+        $size = $sizes[$i]
+        $dimension = [byte]$(if ($size -eq 256) { 0 } else { $size })
+        $writer.Write($dimension)
+        $writer.Write($dimension)
+        $writer.Write([byte]0)
+        $writer.Write([byte]0)
+        $writer.Write([UInt16]1)
+        $writer.Write([UInt16]32)
+        $writer.Write([UInt32]$pngs[$i].Length)
+        $writer.Write([UInt32]$offset)
+        $offset += $pngs[$i].Length
+    }
+    foreach ($png in $pngs) {
+        $writer.Write($png)
+    }
+} finally {
+    $writer.Dispose()
+    $iconStream.Dispose()
+}
+
+if (Test-Path -LiteralPath $payloadZip) {
+    Remove-Item -LiteralPath $payloadZip -Force
+}
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $portable,
+    $payloadZip,
+    [System.IO.Compression.CompressionLevel]::Optimal,
+    $false)
+
+$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (!(Test-Path -LiteralPath $csc)) {
+    throw "C# compiler is missing: $csc"
+}
+if (Test-Path -LiteralPath $desktopExe) {
+    Remove-Item -LiteralPath $desktopExe -Force
+}
+$arguments = @(
+    '/nologo',
+    '/target:winexe',
+    '/platform:x64',
+    "/out:$desktopExe",
+    "/win32icon:$iconPath",
+    "/resource:$payloadZip,Vector_Link_payload.zip",
+    '/reference:System.IO.Compression.dll',
+    '/reference:System.IO.Compression.FileSystem.dll',
+    $launcherSource
+)
+& $csc @arguments
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $desktopExe)) {
+    throw "Launcher compilation failed."
+}
+
+Get-Item $iconPath, $payloadZip, $desktopExe |
+    Select-Object FullName, Length, LastWriteTime

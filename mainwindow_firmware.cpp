@@ -1,4 +1,6 @@
 #include "mainwindow.h"
+#include "styledmessagedialog.h"
+#include "uiiconutils.h"
 #include "firmwareupdater.h"
 
 #include <QDir>
@@ -8,10 +10,10 @@
 #include <QIcon>
 #include <QLabel>
 #include <QListWidgetItem>
-#include <QMessageBox>
 #include <QSaveFile>
 #include <QSize>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QVBoxLayout>
 QWidget *MainWindow::createFirmwarePanel()
 {
@@ -79,7 +81,7 @@ QWidget *MainWindow::createFirmwarePanel()
         button->setProperty("firmwareIconButton", true);
         button->setCursor(Qt::PointingHandCursor);
         button->setFlat(true);
-        button->setIcon(QIcon(iconPath));
+        button->setIcon(UiIconUtils::icon(iconPath, QSize(18, 18), QSize(16, 16)));
         button->setIconSize(QSize(18, 18));
         button->setMinimumSize(30, 30);
         button->setMaximumSize(30, 30);
@@ -112,7 +114,7 @@ void MainWindow::importLatestFirmware()
             m_firmwareLoadProgress->setValue(0);
             m_firmwareLoadProgress->setFormat("Built-in firmware missing");
         }
-        QMessageBox::warning(this, "Firmware", "Built-in firmware resource was not found.");
+        StyledMessageDialog::warning(this, QStringLiteral("\u56fa\u4ef6\u8d44\u6e90\u7f3a\u5931"), QStringLiteral("\u672a\u627e\u5230\u5185\u7f6e\u56fa\u4ef6\u8d44\u6e90\u3002"));
         return;
     }
     if (m_firmwareLoadProgress) {
@@ -136,7 +138,7 @@ void MainWindow::importLatestFirmware()
             m_firmwareLoadProgress->setValue(0);
             m_firmwareLoadProgress->setFormat("Cache create failed");
         }
-        QMessageBox::warning(this, "Firmware", "Could not create firmware cache directory.");
+        StyledMessageDialog::warning(this, QStringLiteral("\u56fa\u4ef6\u7f13\u5b58\u521b\u5efa\u5931\u8d25"), QStringLiteral("\u65e0\u6cd5\u521b\u5efa\u56fa\u4ef6\u7f13\u5b58\u76ee\u5f55\u3002"));
         return;
     }
 
@@ -159,7 +161,7 @@ void MainWindow::importLatestFirmware()
             m_firmwareLoadProgress->setValue(0);
             m_firmwareLoadProgress->setFormat("Host load failed");
         }
-        QMessageBox::warning(this, "Firmware", "Could not write firmware into the host cache:\n" + destination);
+        StyledMessageDialog::warning(this, QStringLiteral("\u56fa\u4ef6\u7f13\u5b58\u5199\u5165\u5931\u8d25"), QStringLiteral("\u65e0\u6cd5\u5c06\u56fa\u4ef6\u5199\u5165\u4e0a\u4f4d\u673a\u7f13\u5b58\u3002"));
         return;
     }
 
@@ -179,11 +181,11 @@ void MainWindow::importLatestFirmware()
 void MainWindow::uploadSelectedFirmware()
 {
     if (!m_firmwareList || !m_firmwareList->currentItem()) {
-        QMessageBox::information(this, "Firmware", "Please click Download Latest first.");
+        StyledMessageDialog::information(this, QStringLiteral("\u8bf7\u5148\u52a0\u8f7d\u56fa\u4ef6"), QStringLiteral("\u8bf7\u5148\u70b9\u51fb\u201c\u4e0b\u8f7d\u6700\u65b0\u7248\u201d\u52a0\u8f7d\u56fa\u4ef6\u3002"));
         return;
     }
     if (!m_serial->isOpen()) {
-        QMessageBox::information(this, "Firmware", "Please connect the device first.");
+        StyledMessageDialog::information(this, QStringLiteral("\u8bbe\u5907\u672a\u8fde\u63a5"), QStringLiteral("\u8bf7\u5148\u8fde\u63a5\u8bbe\u5907\u540e\u518d\u4e0a\u4f20\u56fa\u4ef6\u3002"));
         return;
     }
 
@@ -202,7 +204,20 @@ void MainWindow::uploadSelectedFirmware()
         m_firmwareUploadProgress->setFormat("Starting upload");
     }
     QString error;
+    m_firmwareUploadActive = true;
+    m_expectedSerialClose = true;
+    m_serialDisconnectWarningShown = false;
+    if (m_statusPollTimer) {
+        m_statusPollTimer->stop();
+    }
+    m_statusPollPending = false;
+    if (m_connectButton) {
+        m_connectButton->setEnabled(false);
+    }
+    m_suppressParamReadyRead = true;
     if (!m_firmwareUpdater->uploadHexFile(path, &error)) {
+        m_suppressParamReadyRead = false;
+        m_firmwareUploadActive = false;
         if (!m_serial->isOpen() || error.contains("disconnected", Qt::CaseInsensitive)) {
             if (m_serial->isOpen()) {
                 m_serial->close();
@@ -211,7 +226,13 @@ void MainWindow::uploadSelectedFirmware()
             refreshPorts();
         } else {
             updateSerialState(true);
+            if (m_statusPollTimer) {
+                m_statusPollTimer->start();
+            }
         }
+        QTimer::singleShot(0, this, [this]() {
+            m_expectedSerialClose = false;
+        });
         if (m_firmwareUploadProgress) {
             m_firmwareUploadProgress->setValue(0);
             m_firmwareUploadProgress->setFormat(error.isEmpty() ? "Upload failed" : error);
@@ -222,11 +243,20 @@ void MainWindow::uploadSelectedFirmware()
         if (m_firmwareUploadButton) {
             m_firmwareUploadButton->setEnabled(true);
         }
-        QMessageBox::warning(this, "Firmware", error.isEmpty() ? "Firmware upload failed." : error);
+        StyledMessageDialog::warning(this, QStringLiteral("\u56fa\u4ef6\u4e0a\u4f20\u5931\u8d25"), QStringLiteral("\u56fa\u4ef6\u4e0a\u4f20\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u8bbe\u5907\u8fde\u63a5\u548c\u56fa\u4ef6\u6587\u4ef6\u540e\u91cd\u8bd5\u3002"));
         return;
     }
+    m_suppressParamReadyRead = false;
+    m_firmwareUploadActive = false;
+    QTimer::singleShot(0, this, [this]() {
+        m_expectedSerialClose = false;
+    });
 
     updateSerialState(true);
+    if (m_statusPollTimer) {
+        m_statusPollTimer->start();
+    }
+    readDeviceStatus();
     if (m_firmwareUploadProgress) {
         m_firmwareUploadProgress->setValue(100);
         m_firmwareUploadProgress->setFormat("Upload done");
