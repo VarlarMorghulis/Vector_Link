@@ -105,8 +105,8 @@ QWidget *MainWindow::createFirmwarePanel()
 
 void MainWindow::importLatestFirmware()
 {
-    constexpr const char *EmbeddedFirmwarePath = ":/firmwares/Vector Mini G431.hex";
-    constexpr const char *CachedFirmwareName = "Vector Mini G431.hex";
+    constexpr const char *EmbeddedFirmwarePath = ":/firmwares/Vector Mini G431 2026-11.hex";
+    constexpr const char *CachedFirmwareName = "Vector Mini G431 2026-11.hex";
 
     QFile embeddedFirmware(QString::fromUtf8(EmbeddedFirmwarePath));
     if (!embeddedFirmware.exists() || !embeddedFirmware.open(QIODevice::ReadOnly)) {
@@ -204,6 +204,8 @@ void MainWindow::uploadSelectedFirmware()
         m_firmwareUploadProgress->setFormat("Starting upload");
     }
     QString error;
+    applyDeviceStatus(0, 0);
+    resetCurrentSpeedSetpoints(false);
     m_firmwareUploadActive = true;
     m_expectedSerialClose = true;
     m_serialDisconnectWarningShown = false;
@@ -222,6 +224,8 @@ void MainWindow::uploadSelectedFirmware()
             if (m_serial->isOpen()) {
                 m_serial->close();
             }
+            applyDeviceStatus(0, 0);
+            resetCurrentSpeedSetpoints(false);
             updateSerialState(false);
             refreshPorts();
         } else {

@@ -76,10 +76,11 @@ void MainWindow::refreshPorts()
         data.append(port.portName());
     }
 
+    if (m_serial->isOpen() && !data.contains(m_serial->portName())) {
+        handleUnexpectedSerialDisconnect();
+    }
+
     if (texts.isEmpty()) {
-        if (m_serial->isOpen()) {
-            handleUnexpectedSerialDisconnect();
-        }
         texts.append("No device detected");
         data.append(QString());
     }
@@ -203,6 +204,7 @@ void MainWindow::closeSerialPort(bool expectedClose, bool requestMotorDisable)
         return;
     }
     m_serialCloseInProgress = true;
+    const bool wasConnected = m_serialConnectionEstablished || (m_serial && m_serial->isOpen());
     m_expectedSerialClose = expectedClose;
     if (requestMotorDisable &&
         m_serialConnectionEstablished &&
@@ -211,6 +213,11 @@ void MainWindow::closeSerialPort(bool expectedClose, bool requestMotorDisable)
         !m_firmwareUploadActive) {
         float confirmedMode = 0.0f;
         (void)sendParameterWriteConfirmed(0x0000, 0.0f, &confirmedMode);
+        if (m_serial->isOpen()) {
+            sendParameterWrite(0x0135, 0.0f);
+            sendParameterWrite(0x0129, 0.0f);
+            m_serial->flush();
+        }
     }
     stopWaveStreaming(m_serial && m_serial->isOpen());
     if (m_serial->isOpen()) {
@@ -224,7 +231,11 @@ void MainWindow::closeSerialPort(bool expectedClose, bool requestMotorDisable)
 	}
     m_paramResponses.clear();
     m_statusPollPending = false;
+    m_deferredSetpointZeroPending = false;
     applyDeviceStatus(0, 0);
+    if (wasConnected || !expectedClose) {
+        resetCurrentSpeedSetpoints(false);
+    }
     if (m_sweepRunning) {
         m_sweepRunning = false;
         resetSweepUi(false, QStringLiteral("设备连接已断开，扫频中止"));

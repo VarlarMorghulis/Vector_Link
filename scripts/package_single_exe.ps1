@@ -1,12 +1,44 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $portable = Join-Path $root 'outputs\Vector_Link_Portable'
+$releaseExe = Join-Path $root 'build\Desktop_Qt_6_5_3_MinGW_64_bit-Release\Vector_Link.exe'
 $payloadZip = Join-Path $root 'outputs\Vector_Link_payload.zip'
+$latestJson = Join-Path $root 'outputs\latest.json'
 $iconPath = Join-Path $root 'outputs\launcher_motor.ico'
 $launcherSource = Join-Path $PSScriptRoot 'Vector_LinkLauncher.cs'
 $desktopExe = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Vector_Link.exe'
 $logoPath = Join-Path $root 'resources\launcher_motor.png'
+$qtBin = 'D:\Qt\6.5.3\mingw_64\bin'
+$qtPlatforms = 'D:\Qt\6.5.3\mingw_64\plugins\platforms'
+$qtTls = 'D:\Qt\6.5.3\mingw_64\plugins\tls'
+$mingwBin = 'D:\Qt\Tools\mingw1120_64\bin'
+
+New-Item -ItemType Directory -Force -Path $portable | Out-Null
+if (Test-Path -LiteralPath $releaseExe) {
+    Copy-Item -LiteralPath $releaseExe -Destination (Join-Path $portable 'Vector_Link.exe') -Force
+}
+if (Test-Path -LiteralPath $qtBin) {
+    foreach ($dll in @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6SerialPort.dll', 'Qt6PrintSupport.dll', 'Qt6Network.dll')) {
+        $src = Join-Path $qtBin $dll
+        if (Test-Path -LiteralPath $src) {
+            Copy-Item -LiteralPath $src -Destination $portable -Force
+        }
+    }
+    foreach ($dll in @('libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll')) {
+        $src = Join-Path $mingwBin $dll
+        if (Test-Path -LiteralPath $src) {
+            Copy-Item -LiteralPath $src -Destination $portable -Force
+        }
+    }
+    $portablePlatforms = Join-Path $portable 'platforms'
+    New-Item -ItemType Directory -Force -Path $portablePlatforms | Out-Null
+    Copy-Item -LiteralPath (Join-Path $qtPlatforms 'qwindows.dll') -Destination $portablePlatforms -Force
+
+    $portableTls = Join-Path $portable 'tls'
+    New-Item -ItemType Directory -Force -Path $portableTls | Out-Null
+    Copy-Item -LiteralPath (Join-Path $qtTls 'qschannelbackend.dll') -Destination $portableTls -Force
+}
 
 if (!(Test-Path -LiteralPath (Join-Path $portable 'Vector_Link.exe'))) {
     throw "Portable application is missing: $portable"
@@ -108,5 +140,25 @@ if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $desktopExe)) {
     throw "Launcher compilation failed."
 }
 
-Get-Item $iconPath, $payloadZip, $desktopExe |
+$cmakeContent = Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw -Encoding UTF8
+$version = '2026.11.0'
+if ($cmakeContent -match 'project\s*\(\s*Vector_Link\s+VERSION\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)') {
+    $version = $Matches[1]
+}
+$exeItem = Get-Item -LiteralPath $desktopExe
+$sha256 = (Get-FileHash -LiteralPath $desktopExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$manifest = [ordered]@{
+    version      = $version
+    tag          = "v$version"
+    published_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    exe_name     = 'Vector_Link.exe'
+    download_url = "https://github.com/VarlarMorghulis/Vector_Link/releases/download/v$version/Vector_Link.exe"
+    sha256       = $sha256
+    size         = [int64]$exeItem.Length
+    notes        = "## Vector Link v$version`n- 常规稳定性与功能更新"
+}
+$manifestJson = $manifest | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText($latestJson, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
+
+Get-Item $iconPath, $payloadZip, $latestJson, $desktopExe |
     Select-Object FullName, Length, LastWriteTime

@@ -32,6 +32,7 @@
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -68,6 +69,58 @@ protected:
 
 private:
     QScrollBar *m_scrollBar = nullptr;
+};
+
+class DebugSliderDragFilter final : public QObject
+{
+public:
+    DebugSliderDragFilter(std::shared_ptr<bool> dragAborted,
+                          QSlider *slider,
+                          std::function<void()> onReleaseResync,
+                          QObject *parent = nullptr)
+        : QObject(parent)
+        , m_dragAborted(std::move(dragAborted))
+        , m_slider(slider)
+        , m_onReleaseResync(std::move(onReleaseResync))
+    {
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        Q_UNUSED(watched)
+        if (!m_dragAborted || !event) {
+            return false;
+        }
+
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+            *m_dragAborted = false;
+            return false;
+        case QEvent::MouseMove:
+            if (*m_dragAborted) {
+                return true;
+            }
+            return false;
+        case QEvent::MouseButtonRelease:
+            if (*m_dragAborted) {
+                QTimer::singleShot(0, m_slider, [dragAborted = m_dragAborted, resync = m_onReleaseResync]() {
+                    *dragAborted = false;
+                    if (resync) {
+                        resync();
+                    }
+                });
+            }
+            return false;
+        default:
+            return false;
+        }
+    }
+
+private:
+    std::shared_ptr<bool> m_dragAborted;
+    QSlider *m_slider = nullptr;
+    std::function<void()> m_onReleaseResync;
 };
 
 class DebugRadioDotButton final : public QAbstractButton
@@ -292,13 +345,17 @@ QLineEdit *makeDebugLineEdit(QWidget *parent, const QString &value, int decimals
 QWidget *makeDebugParamRow(const DebugParamSpec &spec,
                            QWidget *parent,
                            QLineEdit **inputOut,
-                           const std::function<void(const QString &, QObject *, std::function<void(double)>)> &registerSync,
+                           const std::function<void(const QString &, QObject *, std::function<void(double)>, std::function<bool(float *)>)> &registerSync,
                            const std::function<void(const QString &, QObject *, double)> &syncValue,
+                           const std::function<bool(const QString &, double, QWidget *)> &checkConflict,
                            const std::function<bool(quint16, float)> &sendParam,
                            const std::function<bool(quint16, float, float *)> &sendParamConfirmed,
                            const std::function<void(quint16, const QString &)> &readBack,
                            const std::function<void()> &zeroPositionCommand,
-                           DebugRuntimeBinding *bindingOut)
+                           DebugRuntimeBinding *bindingOut,
+                           const std::function<void()> &customUploadAction = {},
+                           const std::function<void(QWidget *)> &customExplainAction = {},
+                           const std::function<quint64()> &resetEpoch = {})
 {
     auto *row = new QWidget(parent);
     row->setObjectName("debugParamRow");
@@ -306,7 +363,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
 
     auto *layout = new QHBoxLayout(row);
     layout->setContentsMargins(12, 0, 8, 0);
-    layout->setSpacing(10);
+    layout->setSpacing(0);
 
     auto *label = new QLabel(QString::fromLatin1(spec.name), row);
     label->setObjectName("debugParamLabel");
@@ -314,6 +371,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     label->setMaximumWidth(130);
     label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     layout->addWidget(label, 0, Qt::AlignVCenter);
+    layout->addSpacing(10);
 
     QLineEdit *input = nullptr;
     QComboBox *combo = nullptr;
@@ -347,7 +405,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         editorWidget = inputFrame;
     };
 
-    if (syncKey == QStringLiteral("ramp enable")) {
+    if (enumValues == QStringLiteral("enable;disable")) {
         auto *choicePanel = new QWidget(row);
         choicePanel->setObjectName("debugParamChoicePanel");
         choicePanel->setFixedHeight(24);
@@ -355,7 +413,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         choicePanel->setMaximumWidth(240);
         choicePanel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         auto *choiceLayout = new QHBoxLayout(choicePanel);
-        choiceLayout->setContentsMargins(0, 0, 6, 0);
+        choiceLayout->setContentsMargins(0, 0, 0, 0);
         choiceLayout->setSpacing(0);
         editorWidget = choicePanel;
 
@@ -387,7 +445,8 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
             enableButton->clearFocus();
             disableButton->clearFocus();
         };
-        applyChoice(1.0);
+        const bool defaultEnabled = QString::fromLatin1(spec.value) == QStringLiteral("enable");
+        applyChoice(defaultEnabled ? 1.0 : 0.0);
         auto readChoice = [enableButton](float *value) {
             if (value == nullptr) {
                 return false;
@@ -400,16 +459,19 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         enableButton->setCursor(spec.editable ? Qt::PointingHandCursor : Qt::ArrowCursor);
         disableButton->setCursor(spec.editable ? Qt::PointingHandCursor : Qt::ArrowCursor);
         choiceLayout->addWidget(enableButton, 0, Qt::AlignVCenter);
-        choiceLayout->addSpacing(6);
+        choiceLayout->addSpacing(4);
         choiceLayout->addWidget(enableIcon, 0, Qt::AlignVCenter);
-        choiceLayout->addSpacing(64);
+        choiceLayout->addSpacing(24);
         choiceLayout->addWidget(disableButton, 0, Qt::AlignVCenter);
-        choiceLayout->addSpacing(6);
+        choiceLayout->addSpacing(4);
         choiceLayout->addWidget(disableIcon, 0, Qt::AlignVCenter);
         choiceLayout->addStretch(1);
 
-        registerSync(syncKey, row, applyChoice);
-        QObject::connect(enableButton, &QAbstractButton::clicked, row, [syncKey, row, syncValue, applyChoice, spec, sendParam]() {
+        registerSync(syncKey, row, applyChoice, readChoice);
+        QObject::connect(enableButton, &QAbstractButton::clicked, row, [syncKey, row, syncValue, checkConflict, applyChoice, spec, sendParam]() {
+            if (checkConflict && checkConflict(syncKey, 1.0, row)) {
+                return;
+            }
             applyChoice(1.0);
             syncValue(syncKey, row, 1.0);
             if (spec.editable && spec.paramId >= 0) {
@@ -467,7 +529,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
             const QSignalBlocker blocker(combo);
             combo->setCurrentIndex(targetIndex);
             combo->clearFocus();
-        });
+        }, readCombo);
         QObject::connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), row, [combo, row, syncKey, syncValue, spec, sendParam](int index) {
             if (index >= 0) {
                 const double value = combo->itemData(index).toDouble();
@@ -517,7 +579,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
             return true;
         };
         if (spec.editable) {
-             QObject::connect(input, &QLineEdit::editingFinished, row, [input, row, spec, syncKey, syncValue, sendParamConfirmed, readBack]() {
+             QObject::connect(input, &QLineEdit::editingFinished, row, [input, row, spec, syncKey, syncValue, sendParamConfirmed, readBack, resetEpoch]() {
             bool ok = false;
             double value = input->text().toDouble(&ok);
             if (!ok) {
@@ -538,8 +600,14 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
             resizeDebugInputToText(input);
             syncValue(syncKey, row, value);
             if (spec.paramId >= 0) {
+                const quint64 epochBefore = resetEpoch ? resetEpoch() : 0;
                 float confirmed = 0.0f;
-                if (!sendParamConfirmed(quint16(spec.paramId), float(value), &confirmed)) {
+                const bool sentOk = sendParamConfirmed(quint16(spec.paramId), float(value), &confirmed);
+                if ((spec.paramId == 0x0135 || spec.paramId == 0x0129) &&
+                    resetEpoch && resetEpoch() != epochBefore) {
+                    return;
+                }
+                if (!sentOk) {
                     StyledMessageDialog::warning(input,
                                                  QStringLiteral("参数更新失败"),
                                                  QStringLiteral("设备未接受该参数，请检查范围和设备状态。"));
@@ -573,7 +641,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
             input->setText(formatDebugValue(value, spec.decimals));
             resizeDebugInputToText(input);
             input->clearFocus();
-        });
+        }, readInput);
         if (bindingOut && spec.editable && spec.runtimeWrite && spec.paramId >= 0) {
             bindingOut->paramId = quint16(spec.paramId);
             bindingOut->readValue = readInput;
@@ -585,6 +653,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         });
     }
     layout->addWidget(editorWidget, 1, Qt::AlignVCenter);
+    layout->addSpacing(6);
 
     auto *upload = makeIconButton(row,
                                   QStringLiteral("debugParamUploadButton"),
@@ -596,7 +665,15 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
                                       QSize(16, 16),
                                       UiIconUtils::BoundsMode::Alpha,
                                       QColor(Qt::black)));
+    if (customUploadAction) {
+        QObject::connect(upload, &QPushButton::clicked, row, customUploadAction);
+    } else if (spec.paramId >= 0 && readBack) {
+        QObject::connect(upload, &QPushButton::clicked, row, [readBack, spec, syncKey]() {
+            readBack(quint16(spec.paramId), syncKey);
+        });
+    }
     layout->addWidget(upload, 0, Qt::AlignVCenter);
+    layout->addSpacing(4);
 
     auto *explain = makeIconButton(row,
                                    QStringLiteral("debugParamExplainButton"),
@@ -608,14 +685,20 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
                                        QSize(18, 18),
                                        UiIconUtils::BoundsMode::Alpha));
     explain->setToolTip(QStringLiteral("\u67e5\u770b\u53c2\u6570\u8bf4\u660e"));
-    QObject::connect(explain, &QPushButton::clicked, explain, [explain, spec]() {
-        QString detail = QString::fromUtf8(spec.comment);
-        const QString allowedValues = debugAllowedValues(spec);
-        if (!allowedValues.isEmpty()) {
-            detail += QStringLiteral("\n\u5141\u8bb8\u53d6\u503c\uff1a") + allowedValues;
-        }
-        StyledMessageDialog::detail(explain, QString::fromLatin1(spec.name), detail);
-    });
+    if (customExplainAction) {
+        QObject::connect(explain, &QPushButton::clicked, explain, [explain, customExplainAction]() {
+            customExplainAction(explain);
+        });
+    } else {
+        QObject::connect(explain, &QPushButton::clicked, explain, [explain, spec]() {
+            QString detail = QString::fromUtf8(spec.comment);
+            const QString allowedValues = debugAllowedValues(spec);
+            if (!allowedValues.isEmpty()) {
+                detail += QStringLiteral("\n\u5141\u8bb8\u53d6\u503c\uff1a") + allowedValues;
+            }
+            StyledMessageDialog::detail(explain, QString::fromLatin1(spec.name), detail);
+        });
+    }
     layout->addWidget(explain, 0, Qt::AlignVCenter);
 
     if (inputOut) {
@@ -661,7 +744,7 @@ QWidget *MainWindow::createControlCard()
           {"Id Ki", "0", "", "电流环d轴积分系数", "id ki", 0.0, 0.0, false, 2, "", true, 0x0125},
           {"Iq Kp", "0", "", "电流环q轴比例系数", "iq kp", 0.0, 0.0, false, 2, "", true, 0x0126},
           {"Iq Ki", "0", "", "电流环q轴积分系数", "iq ki", 0.0, 0.0, false, 2, "", true, 0x0127},
-           {"Current Bandwidth", "200", "Hz", "电流环带宽", "current bandwidth", 10.0, 1000.0, true, 0, "", true, 0x0128}},
+           {"Current Bandwidth", "100", "Hz", "电流环带宽", "current bandwidth", 10.0, 1000.0, true, 0, "", true, 0x0128}},
          0,
          -3.0,
          3.0,
@@ -674,7 +757,7 @@ QWidget *MainWindow::createControlCard()
           {"Ramp Enable", "enable", "", "速度爬升使能", "ramp enable", 0.0, 0.0, false, 0, "enable;disable", true, 0x012C},
           {"Speed Acc", "50", "Turns/s", "速度环加速度", "speed acc", 0.0, 1000.0, true, 2, "", true, 0x012D},
           {"Speed Dec", "50", "Turns/s", "速度环减速度", "speed dec", 0.0, 1000.0, true, 2, "", true, 0x012E},
-          {"Current Output Limit", "5", "A", "电流输出限制", "current output limit", 0.5, 50.0, true, 2, "", true, 0x0117}},
+          {"Current Output Limit", "5", "A", "电流输出限制", "current output limit", 0.1, 40.0, true, 2, "", true, 0x0117}},
          0,
          -10.0,
          10.0,
@@ -689,7 +772,7 @@ QWidget *MainWindow::createControlCard()
           {"Pos Kd", "0", "", "位置环微分系数", "pos kd", 0.0, 5.0, true, 2, "", true, 0x0132},
           {"Pos Acc", "10", "Turns/s", "位置环加速度", "pos acc", 0.0, 200.0, true, 2, "", true, 0x0133},
           {"Pos Dec", "10", "Turns/s", "位置环减速度", "pos dec", 0.0, 200.0, true, 2, "", true, 0x0134},
-          {"Current Output Limit", "5", "A", "电流输出限制", "current output limit", 0.1, 50.0, true, 2, "", true, 0x0117},
+          {"Current Output Limit", "5", "A", "电流输出限制", "current output limit", 0.1, 40.0, true, 2, "", true, 0x0117},
           {"Speed Output Limit", "10", "Turns/s", "转速输出限制", "speed output limit", 0.0, 400.0, true, 2, "", true, 0x011B}},
          0,
          -50.0,
@@ -699,9 +782,6 @@ QWidget *MainWindow::createControlCard()
         {"Motor Identification",
          {{"Calib Current", "5", "A", "辨识和校准模式下的电流", "calib current", 1.0, 30.0, true, 1, "", true, 0x0110},
           {"Max Calib Duty", "0.30", "", "磁链校准中IF强拖最大占空比", "max calib duty", 0.1, 0.5, true, 2, "", true, 0x0113},
-          {"Current Offset A", "2048", "", "A相电流采样零偏", "current offset a", 0.0, 0.0, false, 1, "", false, 0x0114},
-          {"Current Offset B", "2048", "", "B相电流采样零偏", "current offset b", 0.0, 0.0, false, 1, "", false, 0x0115},
-          {"Current Offset C", "2048", "", "C相电流采样零偏", "current offset c", 0.0, 0.0, false, 1, "", false, 0x0116},
           {"Pole Pairs", "7", "", "电机极对数", "pole pairs", 2.0, 21.0, true, 0, "", false, 0x0100},
           {"Phase Resistance", "0", "mΩ", "电机相电阻", "phase resistance", 0.0, 0.0, false, 1, "", false, 0x0101},
           {"D Axis Inductance", "0", "μH", "电机d轴电感", "d axis inductance", 0.0, 0.0, false, 1, "", false, 0x0102},
@@ -714,8 +794,8 @@ QWidget *MainWindow::createControlCard()
          ""},
         {"Encoder Calibration",
          {{"Calib Current", "5", "A", "辨识和校准模式下的电流", "calib current", 1.0, 30.0, true, 1, "", true, 0x0110},
-          {"Direction", "1", "", "外置编码器方向", "External direction", 0.0, 0.0, false, 0, "1;-1", false, 0x010D},
-          {"Offset", "0", "", "外置编码器偏移", "External offset", 0.0, 0.0, false, 0, "", false, 0x010E}},
+          {"Direction", "1", "", "编码器方向", "debug calib direction", 0.0, 0.0, false, 0, "1;-1", false, -1},
+          {"Offset", "0", "", "编码器偏移", "debug calib offset", 0.0, 0.0, false, 0, "", false, -1}},
          -1,
          0.0,
          0.0,
@@ -753,7 +833,7 @@ QWidget *MainWindow::createControlCard()
     tabScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     tabScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     tabScroll->setFrameShape(QFrame::NoFrame);
-     tabScroll->setFixedHeight(20);
+    tabScroll->setFixedHeight(24);
 
     auto *tabContent = new QWidget(tabScroll);
     auto *tabsLayout = new QHBoxLayout(tabContent);
@@ -763,21 +843,7 @@ QWidget *MainWindow::createControlCard()
     QList<QPushButton *> tabButtons;
     for (int i = 0; i < modes.size(); ++i) {
         const QString title = QString::fromLatin1(modes.at(i).title);
-        auto *tab = new QPushButton(title, tabContent);
-        tab->setObjectName("debugModeTab");
-        tab->setProperty("active", i == 0);
-        tab->setToolTip(title);
-        tab->setCursor(Qt::PointingHandCursor);
-        tab->setFocusPolicy(Qt::NoFocus);
-        tab->setFlat(true);
-        QFont tabFont = tab->font();
-        tabFont.setPixelSize(10);
-        tab->setFont(tabFont);
-         tab->setFixedHeight(20);
-        tab->setIcon(makeCrispDarkIcon(QStringLiteral(":/debug_mode.png"), 9, QSize(12, 12)));
-        tab->setIconSize(QSize(12, 12));
-        const int tabWidth = tab->fontMetrics().horizontalAdvance(title) + 26;
-        tab->setFixedWidth(qMax(78, tabWidth));
+        auto *tab = makeModeTab(title, tabContent, i == 0);
         tabButtons.append(tab);
         tabsLayout->addWidget(tab);
     }
@@ -801,11 +867,24 @@ QWidget *MainWindow::createControlCard()
 
     auto *pages = new QStackedWidget(card);
     pages->setObjectName("debugModePages");
-    auto registerDebugSync = [this](const QString &key, QObject *owner, std::function<void(double)> writeUiValue) {
-        registerParameterUiBinding(key, owner, std::move(writeUiValue));
+    auto registerDebugSync = [this](const QString &key, QObject *owner, std::function<void(double)> writeUiValue,
+                                    std::function<bool(float *)> readValue = {}) {
+        std::function<bool(double *)> readUiValue;
+        if (readValue) {
+            readUiValue = [readValue](double *value) {
+                float result = 0.0f;
+                if (!readValue(&result)) return false;
+                *value = result;
+                return true;
+            };
+        }
+        registerParameterUiBinding(key, owner, std::move(writeUiValue), std::move(readUiValue));
     };
     auto syncDebugValue = [this](const QString &key, QObject *source, double value) {
         syncParameterUiValue(key, source, value);
+    };
+    auto checkDebugConflict = [this](const QString &key, double value, QWidget *dialogParent) {
+        return checkAndHandleSensorlessMtpaConflict(key, value, dialogParent);
     };
     auto sendDebugParam = [this](quint16 paramId, float value) {
         return sendParameterWrite(paramId, value);
@@ -815,6 +894,12 @@ QWidget *MainWindow::createControlCard()
     };
     auto readDebugParam = [this](quint16 paramId, const QString &key) {
         syncParameterFromDevice(paramId, key);
+        if (key == QStringLiteral("Sensorless enable") || key == QStringLiteral("MTPA/Field Weakening enable")) {
+            enforceSensorlessMtpaExclusivityAfterLoad(this);
+        }
+    };
+    auto readResetEpoch = [this]() {
+        return m_runtimeSetpointResetEpoch;
     };
 	auto zeroPositionCommand = [this]() {
 		if (!m_serial || !m_serial->isOpen()) {
@@ -840,7 +925,11 @@ QWidget *MainWindow::createControlCard()
 	};
     QList<QLineEdit *> refInputs;
     QList<QList<DebugRuntimeBinding>> modeBindings;
-    for (const auto &mode : modes) {
+    QLabel *calibOnBoardLabel = nullptr;
+    QLabel *calibExternalLabel = nullptr;
+    QWidget *encoderCalibPage = nullptr;
+    for (int modeIdx = 0; modeIdx < modes.size(); ++modeIdx) {
+        const auto &mode = modes.at(modeIdx);
         auto *scroll = new QScrollArea(pages);
         scroll->setObjectName("debugParamScroll");
         scroll->setWidgetResizable(true);
@@ -857,21 +946,87 @@ QWidget *MainWindow::createControlCard()
         QLineEdit *refInput = nullptr;
         QList<DebugRuntimeBinding> pageBindings;
         for (int row = 0; row < mode.params.size(); ++row) {
+            const DebugParamSpec &paramSpec = mode.params.at(row);
             QLineEdit **targetInput = row == mode.refIndex ? &refInput : nullptr;
             DebugRuntimeBinding binding;
-            pageLayout->addWidget(makeDebugParamRow(mode.params.at(row),
+            std::function<void()> customUpload;
+            std::function<void(QWidget *)> customExplain;
+            if (modeIdx == 4 && row == 1) {
+                customUpload = [this]() {
+                    const ActiveEncoderTarget target = activeCalibrationEncoder();
+                    if (target == ActiveEncoderTarget::OnBoard) {
+                        syncParameterFromDevice(0x0108, QStringLiteral("On Board direction"));
+                    } else if (target == ActiveEncoderTarget::External) {
+                        syncParameterFromDevice(0x010D, QStringLiteral("External direction"));
+                    }
+                };
+                customExplain = [this](QWidget *anchor) {
+                    const ActiveEncoderTarget target = activeCalibrationEncoder();
+                    const QString desc = (target == ActiveEncoderTarget::OnBoard)
+                                             ? QStringLiteral("\u677f\u8f7d\u7f16\u7801\u5668\u65b9\u5411\n\u5141\u8bb8\u53d6\u503c\uff1a1 / -1")
+                                             : (target == ActiveEncoderTarget::External)
+                                                   ? QStringLiteral("\u5916\u7f6e\u7f16\u7801\u5668\u65b9\u5411\n\u5141\u8bb8\u53d6\u503c\uff1a1 / -1")
+                                                   : QStringLiteral("\u7f16\u7801\u5668\u65b9\u5411\uff08\u5f53\u524d\u672a\u4f7f\u80fd\u7f16\u7801\u5668\uff09\n\u5141\u8bb8\u53d6\u503c\uff1a1 / -1");
+                    StyledMessageDialog::detail(anchor, QStringLiteral("Direction"), desc);
+                };
+            } else if (modeIdx == 4 && row == 2) {
+                customUpload = [this]() {
+                    const ActiveEncoderTarget target = activeCalibrationEncoder();
+                    if (target == ActiveEncoderTarget::OnBoard) {
+                        syncParameterFromDevice(0x0109, QStringLiteral("On Board offset"));
+                    } else if (target == ActiveEncoderTarget::External) {
+                        syncParameterFromDevice(0x010E, QStringLiteral("External offset"));
+                    }
+                };
+                customExplain = [this](QWidget *anchor) {
+                    const ActiveEncoderTarget target = activeCalibrationEncoder();
+                    const QString desc = (target == ActiveEncoderTarget::OnBoard)
+                                             ? QStringLiteral("\u677f\u8f7d\u7f16\u7801\u5668\u504f\u79fb")
+                                             : (target == ActiveEncoderTarget::External)
+                                                   ? QStringLiteral("\u5916\u7f6e\u7f16\u7801\u5668\u504f\u79fb")
+                                                   : QStringLiteral("\u7f16\u7801\u5668\u504f\u79fb\uff08\u5f53\u524d\u672a\u4f7f\u80fd\u7f16\u7801\u5668\uff09");
+                    StyledMessageDialog::detail(anchor, QStringLiteral("Offset"), desc);
+                };
+            }
+            pageLayout->addWidget(makeDebugParamRow(paramSpec,
                                                     page,
                                                     targetInput,
                                                     registerDebugSync,
                                                     syncDebugValue,
+                                                    checkDebugConflict,
                                                     sendDebugParam,
                                                     sendDebugParamConfirmed,
                                                     readDebugParam,
                                                     zeroPositionCommand,
-                                                    &binding));
+                                                    &binding,
+                                                    customUpload,
+                                                    customExplain,
+                                                    readResetEpoch));
             if (binding.readValue) {
                 pageBindings.append(std::move(binding));
             }
+        }
+        if (modeIdx == 4) {
+            encoderCalibPage = page;
+            pageLayout->addSpacing(10);
+            auto *sourceRow = new QWidget(page);
+            sourceRow->setObjectName("debugParamRow");
+            sourceRow->setFixedHeight(28);
+            auto *sourceLayout = new QHBoxLayout(sourceRow);
+            sourceLayout->setContentsMargins(12, 0, 8, 0);
+            sourceLayout->setSpacing(0);
+            calibOnBoardLabel = new QLabel(QStringLiteral("On Board"), sourceRow);
+            calibOnBoardLabel->setObjectName("debugEncoderSourceLabel");
+            calibOnBoardLabel->setAlignment(Qt::AlignCenter);
+            calibExternalLabel = new QLabel(QStringLiteral("External"), sourceRow);
+            calibExternalLabel->setObjectName("debugEncoderSourceLabel");
+            calibExternalLabel->setAlignment(Qt::AlignCenter);
+            sourceLayout->addStretch(1);
+            sourceLayout->addWidget(calibOnBoardLabel, 0, Qt::AlignVCenter);
+            sourceLayout->addStretch(1);
+            sourceLayout->addWidget(calibExternalLabel, 0, Qt::AlignVCenter);
+            sourceLayout->addStretch(1);
+            pageLayout->addWidget(sourceRow);
         }
         pageLayout->addStretch(1);
         scroll->setWidget(page);
@@ -885,6 +1040,91 @@ QWidget *MainWindow::createControlCard()
     paramBoxLayout->setContentsMargins(1, 8, 1, 8);
     paramBoxLayout->setSpacing(8);
     paramBoxLayout->addWidget(pages, 1);
+
+    auto *sensorlessWrap = new QWidget(paramBox);
+    sensorlessWrap->setObjectName("debugParamPage");
+    auto *sensorlessWrapLayout = new QVBoxLayout(sensorlessWrap);
+    sensorlessWrapLayout->setContentsMargins(0, 0, 4, 14);
+    sensorlessWrapLayout->setSpacing(0);
+    const DebugParamSpec sensorlessSpec{
+        "Sensorless Enable",
+        "disable",
+        "",
+        "\xe6\x97\xa0\xe6\x84\x9f\xe6\x8e\xa7\xe5\x88\xb6\xe4\xbd\xbf\xe8\x83\xbd",
+        "Sensorless enable",
+        0.0,
+        0.0,
+        false,
+        0,
+        "enable;disable",
+        true,
+        0x010F,
+    };
+    DebugRuntimeBinding sensorlessBinding;
+    sensorlessWrapLayout->addWidget(makeDebugParamRow(sensorlessSpec,
+                                                      sensorlessWrap,
+                                                      nullptr,
+                                                      registerDebugSync,
+                                                      syncDebugValue,
+                                                      checkDebugConflict,
+                                                      sendDebugParam,
+                                                      sendDebugParamConfirmed,
+                                                      readDebugParam,
+                                                      zeroPositionCommand,
+                                                      &sensorlessBinding));
+    paramBoxLayout->addWidget(sensorlessWrap);
+    if (sensorlessBinding.readValue) {
+        modeBindings[0].append(sensorlessBinding);
+        modeBindings[1].append(sensorlessBinding);
+    }
+    {
+        double initialSensorless = 0.0;
+        if (readParameterUiValueByKey(QStringLiteral("Sensorless enable"), &initialSensorless)) {
+            syncParameterUiValueByKey(QStringLiteral("Sensorless enable"), initialSensorless);
+        }
+    }
+
+    auto refreshEncoderCalibrationUi = [this, calibOnBoardLabel, calibExternalLabel]() {
+        const ActiveEncoderTarget target = activeCalibrationEncoder();
+        if (calibOnBoardLabel) {
+            calibOnBoardLabel->setProperty("active", target == ActiveEncoderTarget::OnBoard);
+            calibOnBoardLabel->style()->unpolish(calibOnBoardLabel);
+            calibOnBoardLabel->style()->polish(calibOnBoardLabel);
+        }
+        if (calibExternalLabel) {
+            calibExternalLabel->setProperty("active", target == ActiveEncoderTarget::External);
+            calibExternalLabel->style()->unpolish(calibExternalLabel);
+            calibExternalLabel->style()->polish(calibExternalLabel);
+        }
+
+        double dirValue = 1.0;
+        double offsetValue = 0.0;
+        if (target == ActiveEncoderTarget::OnBoard) {
+            readParameterUiValueByKey(QStringLiteral("On Board direction"), &dirValue);
+            readParameterUiValueByKey(QStringLiteral("On Board offset"), &offsetValue);
+        } else if (target == ActiveEncoderTarget::External) {
+            readParameterUiValueByKey(QStringLiteral("External direction"), &dirValue);
+            readParameterUiValueByKey(QStringLiteral("External offset"), &offsetValue);
+        }
+        syncParameterUiValueByKey(QStringLiteral("debug calib direction"), dirValue);
+        syncParameterUiValueByKey(QStringLiteral("debug calib offset"), offsetValue);
+    };
+    if (encoderCalibPage) {
+        const QStringList watchedKeys = {
+            QStringLiteral("On Board encoder enable"),
+            QStringLiteral("External encoder enable"),
+            QStringLiteral("On Board direction"),
+            QStringLiteral("On Board offset"),
+            QStringLiteral("External direction"),
+            QStringLiteral("External offset"),
+        };
+        for (const QString &watchedKey : watchedKeys) {
+            registerParameterUiBinding(watchedKey, encoderCalibPage, [refreshEncoderCalibrationUi](double) {
+                refreshEncoderCalibrationUi();
+            });
+        }
+        refreshEncoderCalibrationUi();
+    }
 
     auto *sliderPanel = new QWidget(paramBox);
     sliderPanel->setObjectName("debugSetpointPanel");
@@ -940,6 +1180,46 @@ QWidget *MainWindow::createControlCard()
     m_debugRunButton = runButton;
     m_debugStopButton = stopButton;
     QObject::connect(runButton, &QPushButton::clicked, card, [this, currentModeIndex, modeBindings]() {
+        const int index = *currentModeIndex;
+        if (index < 0 || index >= modeBindings.size()) {
+            return;
+        }
+
+        double sensorlessVal = 0.0;
+        readParameterUiValueByKey(QStringLiteral("Sensorless enable"), &sensorlessVal);
+        const bool sensorlessEnabled = (sensorlessVal >= 0.5);
+
+        if (index == 4 && sensorlessEnabled) {
+            StyledMessageDialog::warning(
+                this,
+                QStringLiteral("\u65e0\u6cd5\u542f\u52a8\u7f16\u7801\u5668\u6821\u51c6"),
+                QStringLiteral("\u542f\u7528 Encoder Calibration \u524d\uff0c\u8bf7\u5148\u5c06 Sensorless Enable \u8bbe\u4e3a\u5931\u80fd\uff08disable\uff09\u72b6\u6001\u3002"));
+            return;
+        }
+        if (index == 2 && sensorlessEnabled) {
+            StyledMessageDialog::warning(
+                this,
+                QStringLiteral("\u65e0\u6cd5\u542f\u52a8\u4f4d\u7f6e\u6a21\u5f0f"),
+                QStringLiteral("\u65e0\u611f\u63a7\u5236\uff08Sensorless\uff09\u4e0d\u652f\u6301 Position Mode\uff0c\u8bf7\u5148\u5c06 Sensorless Enable \u8bbe\u4e3a\u5931\u80fd\uff08disable\uff09\u72b6\u6001\u3002"));
+            return;
+        }
+
+        const ActiveEncoderTarget encTarget = activeCalibrationEncoder();
+        if (index == 4 && encTarget == ActiveEncoderTarget::None) {
+            StyledMessageDialog::warning(
+                this,
+                QStringLiteral("\u65e0\u6cd5\u542f\u52a8\u7f16\u7801\u5668\u6821\u51c6"),
+                QStringLiteral("\u5f53\u524d\u672a\u4f7f\u80fd\u4efb\u4f55\u7f16\u7801\u5668\uff0c\u8bf7\u5148\u5728\u53c2\u6570\u9875\u4f7f\u80fd On Board \u6216 External \u7f16\u7801\u5668\u3002"));
+            return;
+        }
+        if ((index == 0 || index == 1 || index == 2) && !sensorlessEnabled && encTarget == ActiveEncoderTarget::None) {
+            StyledMessageDialog::warning(
+                this,
+                QStringLiteral("\u65e0\u6cd5\u542f\u52a8\u7535\u673a"),
+                QStringLiteral("\u5f53\u524d\u672a\u4f7f\u80fd\u7f16\u7801\u5668\u4e14\u672a\u5f00\u542f\u65e0\u611f\u63a7\u5236\uff0c\u8bf7\u5148\u4f7f\u80fd\u7f16\u7801\u5668\u6216\u5f00\u542f Sensorless Enable\u3002"));
+            return;
+        }
+
         if (!m_serial || !m_serial->isOpen()) {
             StyledMessageDialog::warning(this, QStringLiteral("\u8bbe\u5907\u672a\u8fde\u63a5"), QStringLiteral("\u8bf7\u5148\u8fde\u63a5\u8bbe\u5907\u540e\u518d\u542f\u52a8\u7535\u673a\u3002"));
             return;
@@ -949,11 +1229,34 @@ QWidget *MainWindow::createControlCard()
             return;
         }
 
-        const int index = *currentModeIndex;
-        if (index < 0 || index >= modeBindings.size()) {
+        // Sync encoder enable and sensorless/MTPA flags (disabling 0-valued flags first)
+        double onBoardVal = 0.0;
+        double externalVal = 1.0;
+        double mtpaVal = 0.0;
+        readParameterUiValueByKey(QStringLiteral("On Board encoder enable"), &onBoardVal);
+        readParameterUiValueByKey(QStringLiteral("External encoder enable"), &externalVal);
+        readParameterUiValueByKey(QStringLiteral("MTPA/Field Weakening enable"), &mtpaVal);
+        float confirmedFlag = 0.0f;
+        if (!sendParameterWriteConfirmed(0x0105, onBoardVal >= 0.5 ? 1.0f : 0.0f, &confirmedFlag) ||
+            !sendParameterWriteConfirmed(0x010A, externalVal >= 0.5 ? 1.0f : 0.0f, &confirmedFlag)) {
             return;
         }
+        if (sensorlessEnabled) {
+            if (!sendParameterWriteConfirmed(0x0122, 0.0f, &confirmedFlag) ||
+                !sendParameterWriteConfirmed(0x010F, 1.0f, &confirmedFlag)) {
+                return;
+            }
+        } else {
+            if (!sendParameterWriteConfirmed(0x010F, 0.0f, &confirmedFlag) ||
+                !sendParameterWriteConfirmed(0x0122, mtpaVal >= 0.5 ? 1.0f : 0.0f, &confirmedFlag)) {
+                return;
+            }
+        }
+
         for (const auto &binding : modeBindings.at(index)) {
+            if (binding.paramId == 0x010F) {
+                continue;
+            }
             float value = 0.0f;
             if (binding.readValue && binding.readValue(&value)) {
                 float confirmedValue = 0.0f;
@@ -965,9 +1268,13 @@ QWidget *MainWindow::createControlCard()
 
         const int targetMode = index + 1;
         float confirmedMode = 0.0f;
-        if (writeModeCommand(targetMode, &confirmedMode) && int(std::lround(confirmedMode)) == targetMode) {
+        const bool modeAccepted = writeModeCommand(targetMode, &confirmedMode) &&
+                                  int(std::lround(confirmedMode)) == targetMode;
+        if (modeAccepted && m_deviceErrorRaw == 0 && m_deviceModeRaw == targetMode) {
             m_debugRunLocked = true;
-            applyDeviceStatus(targetMode, 0);
+            updateDebugRunStopState();
+        } else if (targetMode == 1 || targetMode == 2) {
+            resetCurrentSpeedSetpoints(m_serial && m_serial->isOpen());
         }
     });
     QObject::connect(stopButton, &QPushButton::clicked, card, [this]() {
@@ -1009,6 +1316,31 @@ QWidget *MainWindow::createControlCard()
         std::numeric_limits<double>::quiet_NaN(),
         std::numeric_limits<double>::quiet_NaN(),
     });
+    auto sliderDragAborted = std::make_shared<bool>(false);
+    m_resetDebugSliderState = [slider, minimumInput, maximumInput, modes, currentModeIndex, lastSentSetpoints, sliderDragAborted]() {
+        for (double &entry : *lastSentSetpoints) {
+            entry = std::numeric_limits<double>::quiet_NaN();
+        }
+        if (slider && slider->isSliderDown()) {
+            *sliderDragAborted = true;
+        }
+        const int index = *currentModeIndex;
+        if ((index == 0 || index == 1) && minimumInput && maximumInput) {
+            bool minOk = false;
+            bool maxOk = false;
+            const double minimum = minimumInput->text().toDouble(&minOk);
+            const double maximum = maximumInput->text().toDouble(&maxOk);
+            const int decimals = modes.at(index).decimals;
+            if (minOk && minimum > 0.0) {
+                const QSignalBlocker blocker(minimumInput);
+                minimumInput->setText(formatDebugValue(0.0, decimals));
+            }
+            if (maxOk && maximum < 0.0) {
+                const QSignalBlocker blocker(maximumInput);
+                maximumInput->setText(formatDebugValue(0.0, decimals));
+            }
+        }
+    };
     auto setpointSendTimer = std::make_shared<QElapsedTimer>();
     setpointSendTimer->start();
     auto registerRefSliderSync = [&](int index) {
@@ -1074,7 +1406,10 @@ QWidget *MainWindow::createControlCard()
         }
     };
 
-    auto syncRefFromSlider = [slider, refInputs, minimumInput, maximumInput, modes, currentModeIndex, sendSetpointFromSlider]() {
+    auto syncRefFromSlider = [slider, refInputs, minimumInput, maximumInput, modes, currentModeIndex, sendSetpointFromSlider, sliderDragAborted]() {
+        if (*sliderDragAborted) {
+            return;
+        }
         const int index = *currentModeIndex;
         if (index < 0 || index >= refInputs.size() || index >= modes.size() || !refInputs.at(index)) {
             return;
@@ -1115,6 +1450,8 @@ QWidget *MainWindow::createControlCard()
             tabButtons.at(i)->style()->polish(tabButtons.at(i));
         }
 
+        const bool showSensorless = (index == 0 || index == 1);
+        sensorlessWrap->setVisible(showSensorless);
         const bool hasSlider = index >= 0 && index < modes.size() && modes.at(index).refIndex >= 0;
         sliderPanel->setVisible(hasSlider);
         if (!hasSlider) {
@@ -1142,8 +1479,14 @@ QWidget *MainWindow::createControlCard()
         auto *bar = tabScroll->horizontalScrollBar();
         bar->setValue(bar->value() + 120);
     });
+    slider->installEventFilter(new DebugSliderDragFilter(sliderDragAborted, slider, syncSliderFromRef, card));
     QObject::connect(slider, &QSlider::valueChanged, card, syncRefFromSlider);
-    QObject::connect(slider, &QSlider::sliderReleased, card, [slider, minimumInput, maximumInput, modes, currentModeIndex, syncDebugValue, sendSetpointFromSlider]() {
+    QObject::connect(slider, &QSlider::sliderReleased, card, [slider, minimumInput, maximumInput, modes, currentModeIndex, syncDebugValue, sendSetpointFromSlider, syncSliderFromRef, sliderDragAborted]() {
+        if (*sliderDragAborted) {
+            *sliderDragAborted = false;
+            syncSliderFromRef();
+            return;
+        }
         const int index = *currentModeIndex;
         if (index >= 0 && index < modes.size() && modes.at(index).refIndex >= 0) {
             bool minOk = false;

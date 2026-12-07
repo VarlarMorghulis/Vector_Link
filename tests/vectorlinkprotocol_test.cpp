@@ -135,8 +135,33 @@ int main()
         !fuzzy(twoPi / twoPi, 1.0f) ||
         !fuzzy((-twoPi) / twoPi, -1.0f) ||
         !fuzzy((2.0f * twoPi) / twoPi, 2.0f) ||
-        !fuzzy((-2.0f * twoPi) / twoPi, -2.0f)) {
+        !fuzzy((-2.0f * twoPi) / twoPi, -2.0f) ||
+        !fuzzy(float(M_PI) / twoPi, 0.5f)) {
         return 11;
+    }
+
+    const QVector<quint16> sensorlessIds = {0x0036, 0x0038, 0x0060, 0x0062};
+    const QByteArray sensorlessStart = buildStreamStartFrame(sensorlessIds, 42);
+    if (sensorlessStart.size() != 14 + sensorlessIds.size() * 2 ||
+        quint8(sensorlessStart.at(10)) != sensorlessIds.size()) {
+        return 22;
+    }
+    QByteArray sensorlessCfgPayload;
+    sensorlessCfgPayload.append(char(1));
+    sensorlessCfgPayload.append(char(sensorlessIds.size()));
+    appendU16(&sensorlessCfgPayload, StreamPeriodUs);
+    sensorlessCfgPayload.append(char(0x00)); // both encoders disabled in sensorless mode
+    sensorlessCfgPayload.append(char(0x01));
+    appendU16(&sensorlessCfgPayload, 0);
+    for (const quint16 id : sensorlessIds) {
+        appendU16(&sensorlessCfgPayload, id);
+    }
+    StreamConfig sensorlessCfg;
+    if (!parseStreamConfigPayload(sensorlessCfgPayload, &sensorlessCfg) ||
+        !sensorlessCfg.accepted ||
+        sensorlessCfg.encoderMask != 0x00 ||
+        sensorlessCfg.channelIds != sensorlessIds) {
+        return 23;
     }
 
     const quint32 timestampBase = 0xFFFFFF00U;

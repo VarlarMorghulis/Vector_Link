@@ -221,7 +221,8 @@ QWidget *MainWindow::createPlotPanel()
                              QStringLiteral("Turn/s"),
                              {{QStringLiteral("speed onboard"), QStringLiteral("speed onboard"), palette[0], 0x003A, false, PlotEncoderRequirement::OnBoard},
                               {QStringLiteral("speed external"), QStringLiteral("speed external"), palette[1], 0x003E, false, PlotEncoderRequirement::External},
-                              {QStringLiteral("speed ref"), QStringLiteral("speed ref"), palette[2], 0x0004, false, PlotEncoderRequirement::None}},
+                              {QStringLiteral("speed_sensorless"), QStringLiteral("speed_sensorless"), palette[2], 0x0060, false, PlotEncoderRequirement::None},
+                              {QStringLiteral("speed ref"), QStringLiteral("speed ref"), palette[3], 0x0004, false, PlotEncoderRequirement::None}},
                              {QStringLiteral("speed external")},
                              plotColumn));
     m_axes.last().plot->setDefaultRanges(0.0, 20.0, 5.0);
@@ -232,7 +233,8 @@ QWidget *MainWindow::createPlotPanel()
                               {QStringLiteral("pos e on board"), QStringLiteral("pos e on board"), palette[1], 0x005C, false, PlotEncoderRequirement::OnBoard},
                               {QStringLiteral("pos m external"), QStringLiteral("pos m external"), palette[2], 0x0040, false, PlotEncoderRequirement::External},
                               {QStringLiteral("pos e external"), QStringLiteral("pos e external"), palette[3], 0x005E, false, PlotEncoderRequirement::External},
-                              {QStringLiteral("pos ref"), QStringLiteral("pos ref"), palette[4], 0x0006, false, PlotEncoderRequirement::None}},
+                              {QStringLiteral("pos_e_sensorless"), QStringLiteral("pos_e_sensorless"), palette[4], 0x0062, false, PlotEncoderRequirement::None},
+                              {QStringLiteral("pos ref"), QStringLiteral("pos ref"), palette[5], 0x0006, false, PlotEncoderRequirement::None}},
                              {QStringLiteral("pos m external")},
                              plotColumn));
     m_axes.last().plot->setDefaultRanges(0.0, 100.0, 25.0);
@@ -766,8 +768,8 @@ void MainWindow::exportWaveCsv()
     }
     if (!hasData) return;
     const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("保存波形数据"),
-        QStringLiteral("waveform_%1.csv").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))),
-        QStringLiteral("CSV 文件 (*.csv)"), nullptr, QFileDialog::DontUseNativeDialog);
+        csvExportPath(QStringLiteral("waveform_%1.csv").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")))),
+        QStringLiteral("CSV 文件 (*.csv)"));
     if (path.isEmpty()) return;
     if (!WaveformCsv::save(path, snapshot)) {
         StyledMessageDialog::warning(this, QStringLiteral("导出失败"), QStringLiteral("无法写入所选文件。"));

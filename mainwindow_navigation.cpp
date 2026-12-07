@@ -5,10 +5,37 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QFrame>
+#include <QFontMetrics>
 #include <QLayout>
+#include <QPainter>
 #include <QPushButton>
 #include <QStyle>
 #include <QVBoxLayout>
+
+QPushButton *MainWindow::makeModeTab(const QString &title, QWidget *parent, bool active)
+{
+    auto *tab = new QPushButton(title, parent);
+    tab->setObjectName("debugModeTab");
+    tab->setProperty("active", active);
+    tab->setToolTip(title);
+    tab->setCursor(Qt::PointingHandCursor);
+    tab->setFocusPolicy(Qt::NoFocus);
+    tab->setFlat(true);
+    tab->setFixedHeight(24);
+    tab->setIcon(UiIconUtils::icon(QStringLiteral(":/debug_mode.png"),
+                                  QSize(12, 12), QSize(10, 10)));
+    tab->setIconSize(QSize(12, 12));
+    tab->ensurePolished();
+
+    // Reserve the selected font's width as well, so switching tabs cannot
+    // truncate a title when the stylesheet makes it semibold.
+    QFont selectedFont = tab->font();
+    selectedFont.setWeight(QFont::DemiBold);
+    const int textWidth = qMax(tab->fontMetrics().horizontalAdvance(title),
+                               QFontMetrics(selectedFont).horizontalAdvance(title));
+    tab->setFixedWidth(textWidth + 36); // icon, gap, border and padding
+    return tab;
+}
 
 QWidget *MainWindow::createRail()
 {
@@ -217,6 +244,126 @@ void MainWindow::styleApp()
         QPushButton#firmwareSecondaryButton:hover {
             background: transparent;
         }
+        QFrame#settingsGroupBox {
+            background: #ffffff;
+            border: 1px solid #d1d5db;
+            border-radius: 7px;
+        }
+        QLabel#settingsGroupTitle {
+            background: transparent;
+            font-size: 13px;
+            font-weight: 700;
+        }
+        QLabel#settingsItemLabel, QLabel#settingsVersionValue {
+            background: transparent;
+            font-size: 13px;
+        }
+        QLineEdit#settingsDirectoryInput {
+            background: #ffffff;
+            border: 1px solid #d7e0ec;
+            border-radius: 4px;
+            padding: 0 8px;
+        }
+        QPushButton#settingsBrowseButton {
+            background: #ffffff;
+            border: 1px solid #d1d5db;
+            border-radius: 4px;
+            padding: 0 12px;
+        }
+        QPushButton#settingsBrowseButton:hover {
+            border-color: #1E503C;
+        }
+        QFrame#versionUpdateCard {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+        }
+        QFrame#versionCardDivider {
+            background: #eef2f6;
+            border: none;
+            min-height: 1px;
+            max-height: 1px;
+        }
+        QLabel#versionAppTitle {
+            background: transparent;
+            color: #111827;
+            font-size: 15px;
+            font-weight: 700;
+        }
+        QLabel#versionCurrentSubtitle {
+            background: transparent;
+            color: #64748b;
+            font-size: 12px;
+        }
+        QLabel#versionStatusLabel {
+            background: transparent;
+            color: #1f2937;
+            font-size: 13px;
+        }
+        QLabel#versionStatusLabel[statusTone="muted"] {
+            color: #64748b;
+        }
+        QLabel#versionStatusLabel[statusTone="error"] {
+            color: #dc2626;
+        }
+        QLabel#versionStatusLabel[statusTone="success"] {
+            color: #15803d;
+        }
+        QPushButton#versionPrimaryActionBtn {
+            background: #ffffff;
+            border: 1px solid #d1d5db;
+            border-radius: 7px;
+            color: #1f2937;
+            font-size: 12px;
+            font-weight: 600;
+            padding: 6px 14px;
+            min-height: 20px;
+        }
+        QPushButton#versionPrimaryActionBtn:hover {
+            background: #f8fafc;
+            border-color: #94a3b8;
+        }
+        QPushButton#versionPrimaryActionBtn:disabled {
+            background: #f8fafc;
+            border-color: #e2e8f0;
+            color: #94a3b8;
+        }
+        QPushButton#versionPrimaryActionBtn[cta="orange"] {
+            background: #f06a14;
+            border: 1px solid #f06a14;
+            color: #ffffff;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 6px 16px;
+        }
+        QPushButton#versionPrimaryActionBtn[cta="orange"]:hover {
+            background: #dc5b0b;
+            border-color: #dc5b0b;
+        }
+        QPushButton#versionLinkPillBtn {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            color: #1f2937;
+            font-size: 12px;
+            padding: 4px 12px;
+            min-height: 20px;
+        }
+        QPushButton#versionLinkPillBtn:hover {
+            background: #f8fafc;
+            border-color: #cbd5e1;
+        }
+        QProgressBar#versionDownloadProgress {
+            border: none;
+            border-radius: 3px;
+            background: #f1f5f9;
+            min-height: 6px;
+            max-height: 6px;
+        }
+        QProgressBar#versionDownloadProgress::chunk {
+            background: #f06a14;
+            border-radius: 3px;
+        }
         #parameterMenuPanel {
             background: transparent;
             border: none;
@@ -408,9 +555,11 @@ void MainWindow::styleApp()
             padding: 0 1px 0 3px;
             color: #111827;
             text-align: left;
-            font-size: 10px;
-            min-height: 20px;
-            max-height: 20px;
+            font-family: "Segoe UI";
+            font-size: 12px;
+            font-weight: 400;
+            min-height: 24px;
+            max-height: 24px;
         }
         QPushButton#debugModeTab:hover {
             background: transparent;
@@ -467,6 +616,14 @@ void MainWindow::styleApp()
             background: transparent;
             color: #111827;
             font-size: 12px;
+        }
+        QLabel#debugEncoderSourceLabel {
+            background: transparent;
+            color: #94a3b8;
+            font-size: 12px;
+        }
+        QLabel#debugEncoderSourceLabel[active="true"] {
+            color: #111827;
         }
         QWidget#debugParamInputFrame {
             border: 1px solid #d7e0ec;
@@ -717,6 +874,7 @@ void MainWindow::ensureDebugPanelsCreated()
     if (m_debugPanelsInitialized) {
         return;
     }
+    ensureParameterPanelCreated();
 
     QWidget *oldLeftPanel = m_leftPanel;
     QWidget *oldPlotPanel = m_plotPanel;
@@ -775,6 +933,7 @@ void MainWindow::preloadDeferredPages()
     ensureParameterPanelCreated();
     ensureDebugPanelsCreated();
     ensureAnalysisPanelCreated();
+    restoreRememberedParameters();
     setMode(0);
     setUpdatesEnabled(wasUpdatesEnabled);
 }
@@ -809,8 +968,46 @@ void MainWindow::setMode(int index)
     if (m_analysisPanel) {
         m_analysisPanel->setVisible(analysisMode);
     }
-    if (m_emptyPanel) {
-        m_emptyPanel->setVisible(!firmwareMode && !parameterMode && !debugMode && !analysisMode);
+    if (m_settingsPanel) {
+        m_settingsPanel->setVisible(index == 4);
     }
     positionParameterActionPanel();
+}
+
+void MainWindow::updateSettingsNavBadge(bool hasUpdate, const QString &latestVersion)
+{
+    if (m_modeButtons.size() <= 4 || !m_modeButtons.at(4)) {
+        return;
+    }
+    QPushButton *settingsBtn = m_modeButtons.at(4);
+    const QSize iconSize(24, 24);
+    if (!hasUpdate) {
+        settingsBtn->setIcon(UiIconUtils::icon(QStringLiteral(":/nav_setting.png"), iconSize, iconSize));
+        settingsBtn->setToolTip(QStringLiteral("\u8bbe\u5b9a"));
+        return;
+    }
+
+    QPixmap base = UiIconUtils::pixmap(QStringLiteral(":/nav_setting.png"),
+                                       iconSize,
+                                       iconSize,
+                                       UiIconUtils::BoundsMode::Alpha,
+                                       {},
+                                       1.0,
+                                       4.0);
+    QPainter painter(&base);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(QStringLiteral("#ffffff")));
+    painter.drawEllipse(QPointF(19.5, 4.5), 4.2, 4.2);
+    painter.setBrush(QColor(QStringLiteral("#f06a14")));
+    painter.drawEllipse(QPointF(19.5, 4.5), 3.0, 3.0);
+    painter.end();
+
+    QIcon badgedIcon;
+    badgedIcon.addPixmap(base);
+    settingsBtn->setIcon(badgedIcon);
+    settingsBtn->setToolTip(
+        latestVersion.isEmpty()
+            ? QStringLiteral("\u8bbe\u5b9a (\u53d1\u73b0\u65b0\u7248\u672c)")
+            : QStringLiteral("\u8bbe\u5b9a (\u53d1\u73b0\u65b0\u7248\u672c v%1)").arg(latestVersion));
 }

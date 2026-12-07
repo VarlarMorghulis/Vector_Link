@@ -1,19 +1,27 @@
 #include "mainwindow.h"
+#include "appupdater.h"
 #include "firmwareupdater.h"
+#include "styledmessagedialog.h"
 #include "uiiconutils.h"
 
 #include <QAbstractButton>
+#include <QApplication>
 #include <QColor>
 #include <QCloseEvent>
+#include <QChildEvent>
+#include <QDir>
 #include <QFrame>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QIconEngine>
 #include <QImage>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
+#include <QProcess>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScreen>
@@ -23,6 +31,8 @@
 #include <QToolTip>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#include <cmath>
 
 namespace {
 constexpr int DefaultWindowWidth = 960;
@@ -49,51 +59,128 @@ QPixmap makeTintedStatusPixmap(const QString &resourcePath,
                                opacity);
 }
 
+enum class ParamAction { Restore, DownloadAll, UploadAll };
+
+// Draw at the paint device's native DPR, including fractional Windows scaling.
+// These small symbols must not pass through a resized 16/32/48 px bitmap.
+class ParamActionIconEngine final : public QIconEngine
+{
+public:
+    explicit ParamActionIconEngine(ParamAction action) : m_action(action) {}
+
+    QIconEngine *clone() const override { return new ParamActionIconEngine(m_action); }
+
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
+    {
+        return scaledPixmap(size, mode, state, 1.0);
+    }
+
+    QPixmap scaledPixmap(const QSize &size, QIcon::Mode mode, QIcon::State state, qreal scale) override
+    {
+        const qreal effectiveScale = scale > 0.0 ? scale : 1.0;
+        const QSize pixelSize(qMax(1, size.width()), qMax(1, size.height()));
+        QImage image(pixelSize, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        {
+            QPainter painter(&image);
+            paint(&painter, QRect(QPoint(0, 0), pixelSize), mode, state);
+        }
+        QPixmap pm = QPixmap::fromImage(image);
+        pm.setDevicePixelRatio(effectiveScale);
+        return pm;
+    }
+
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State) override
+    {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        const qreal side = qMin(rect.width(), rect.height());
+        painter->translate(rect.x() + (rect.width() - side) / 2,
+                           rect.y() + (rect.height() - side) / 2);
+        painter->scale(side / 16.0, side / 16.0);
+        const QColor ink = mode == QIcon::Disabled ? QColor("#94a3b8") : QColor("#111827");
+        painter->setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->setBrush(Qt::NoBrush);
+
+        QPainterPath path;
+        switch (m_action) {
+        case ParamAction::Restore:
+            path.moveTo(5, 14);
+            path.lineTo(2.5, 14);
+            path.quadTo(1.5, 14, 1.5, 13);
+            path.lineTo(1.5, 3);
+            path.quadTo(1.5, 2, 2.5, 2);
+            path.lineTo(13, 2);
+            path.quadTo(14, 2, 14, 3);
+            path.lineTo(14, 6);
+            path.moveTo(5, 5);
+            path.lineTo(10, 5);
+            path.moveTo(13.5, 9);
+            path.cubicTo(7, 7.5, 6, 14.5, 11, 14.5);
+            path.quadTo(12.5, 14.5, 13.5, 13.5);
+            path.moveTo(12, 7.5);
+            path.lineTo(14, 9);
+            path.lineTo(12, 10.5);
+            painter->drawPath(path);
+            break;
+        case ParamAction::DownloadAll:
+            path.moveTo(2, 4.5);
+            path.lineTo(8, 1.5);
+            path.lineTo(14, 4.5);
+            path.lineTo(8, 7.5);
+            path.closeSubpath();
+            path.moveTo(2, 8);
+            path.lineTo(7, 10.5);
+            path.moveTo(2, 11.5);
+            path.lineTo(7, 14);
+            path.moveTo(12, 8.5);
+            path.lineTo(12, 14.5);
+            path.moveTo(9.5, 12);
+            path.lineTo(12, 14.5);
+            path.lineTo(14.5, 12);
+            painter->drawPath(path);
+            break;
+        case ParamAction::UploadAll: {
+            path.moveTo(1.5, 5);
+            path.lineTo(3.5, 1.5);
+            path.lineTo(12.5, 1.5);
+            path.lineTo(14.5, 5);
+            path.closeSubpath();
+            painter->drawPath(path);
+            QPainterPath box;
+            box.addRoundedRect(QRectF(1.5, 5, 13, 9.5), 0.8, 0.8);
+            QPainterPath arrow;
+            arrow.moveTo(8, 7);
+            arrow.lineTo(12, 11);
+            arrow.lineTo(9.5, 11);
+            arrow.lineTo(9.5, 14);
+            arrow.lineTo(6.5, 14);
+            arrow.lineTo(6.5, 11);
+            arrow.lineTo(4, 11);
+            arrow.closeSubpath();
+            painter->setPen(Qt::NoPen);
+            // Subtract the arrow so its interior also keeps the parent's background.
+            painter->fillPath(box.subtracted(arrow), ink);
+            break;
+        }
+        }
+        painter->restore();
+    }
+
+private:
+    ParamAction m_action;
+};
+
 class ParamActionButton final : public QAbstractButton
 {
 public:
-    explicit ParamActionButton(QWidget *parent = nullptr)
-        : QAbstractButton(parent)
-    {
-        setAttribute(Qt::WA_Hover, true);
-    }
+    using QAbstractButton::QAbstractButton;
 
 protected:
-    bool event(QEvent *event) override
-    {
-        switch (event->type()) {
-        case QEvent::Enter:
-        case QEvent::HoverEnter:
-            m_hovered = true;
-            update();
-            break;
-        case QEvent::Leave:
-        case QEvent::HoverLeave:
-            m_hovered = false;
-            update();
-            break;
-        case QEvent::MouseButtonPress:
-        case QEvent::MouseButtonRelease:
-            update();
-            break;
-        default:
-            break;
-        }
-        return QAbstractButton::event(event);
-    }
-
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, false);
-
-        const bool hovered = isEnabled() && m_hovered;
-        if (hovered) {
-            painter.fillRect(rect(), QColor(238, 244, 255));
-        } else if (!isEnabled()) {
-            painter.fillRect(rect(), QColor(248, 250, 252));
-        }
-
+        // Parent background remains visible in normal, hover, pressed and disabled states.
         const QSize drawSize = iconSize();
         const QRect iconRect((width() - drawSize.width()) / 2,
                              (height() - drawSize.height()) / 2,
@@ -101,19 +188,7 @@ protected:
                              drawSize.height());
         icon().paint(&painter, iconRect, Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled);
     }
-
-private:
-    bool m_hovered = false;
 };
-
-QIcon makeParamActionResourceIcon(const QString &stem)
-{
-    QIcon icon;
-    icon.addFile(QStringLiteral(":/%1_16.png").arg(stem), QSize(16, 16));
-    icon.addFile(QStringLiteral(":/%1_32.png").arg(stem), QSize(32, 32));
-    icon.addFile(QStringLiteral(":/%1_48.png").arg(stem), QSize(48, 48));
-    return icon;
-}
 
 }
 
@@ -140,11 +215,11 @@ QWidget *MainWindow::createParameterActionPanel()
         return button;
     };
 
-    m_paramDefaultButton = makeActionButton(makeParamActionResourceIcon(QStringLiteral("param_default_ui")),
+    m_paramDefaultButton = makeActionButton(QIcon(new ParamActionIconEngine(ParamAction::Restore)),
                                             QStringLiteral("\u6062\u590d\u4e0a\u4f4d\u673a\u9ed8\u8ba4\u53c2\u6570"));
-    m_paramDownloadAllButton = makeActionButton(makeParamActionResourceIcon(QStringLiteral("param_download_all_ui")),
+    m_paramDownloadAllButton = makeActionButton(QIcon(new ParamActionIconEngine(ParamAction::DownloadAll)),
                                                 QStringLiteral("\u66f4\u65b0\u5168\u90e8\u53c2\u6570\u5e76\u4fdd\u5b58"));
-    m_paramUploadAllButton = makeActionButton(makeParamActionResourceIcon(QStringLiteral("param_upload_all_ui")),
+    m_paramUploadAllButton = makeActionButton(QIcon(new ParamActionIconEngine(ParamAction::UploadAll)),
                                               QStringLiteral("\u8bfb\u53d6\u5168\u90e8\u53c2\u6570"));
 
     connect(m_paramDefaultButton, &QAbstractButton::clicked, this, &MainWindow::restoreDefaultParameters);
@@ -161,7 +236,9 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_serial(new QSerialPort(this))
     , m_portScanTimer(new QTimer(this))
+    , m_appUpdater(new AppUpdater(this))
 {
+    qApp->installEventFilter(this);
     setWindowTitle("Vector Link");
     setWindowIcon(QIcon(":/app_white.png"));
     resize(DefaultWindowWidth, DefaultWindowHeight);
@@ -169,6 +246,7 @@ MainWindow::MainWindow(QWidget *parent)
     // including Windows scaling. Their parameter lists already scroll.
     setMinimumSize(760, 440);
 
+    loadAppSettings();
     styleApp();
 
     auto *central = new QWidget(this);
@@ -224,7 +302,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_plotPanel = new QWidget(workArea);
     m_plotPanel->setObjectName("plotPanelPlaceholder");
     m_firmwarePanel = createFirmwarePanel();
-    m_emptyPanel = new QWidget(workArea);
+    m_settingsPanel = createSettingsPanel();
     m_parameterPanel = new QWidget(workArea);
     m_parameterPanel->setObjectName("parameterPanelPlaceholder");
     m_analysisPanel = new QWidget(workArea);
@@ -234,11 +312,11 @@ MainWindow::MainWindow(QWidget *parent)
     workLayout->addWidget(m_firmwarePanel, 1);
     workLayout->addWidget(m_parameterPanel, 1);
     workLayout->addWidget(m_analysisPanel, 1);
-    workLayout->addWidget(m_emptyPanel, 1);
+    workLayout->addWidget(m_settingsPanel, 1);
     m_firmwarePanel->hide();
     m_parameterPanel->hide();
     m_analysisPanel->hide();
-    m_emptyPanel->hide();
+    m_settingsPanel->hide();
     contentLayout->addWidget(workArea, 1);
     root->addWidget(content, 1);
 
@@ -281,6 +359,15 @@ MainWindow::MainWindow(QWidget *parent)
             m_firmwareUploadProgress->setFormat(status);
         }
     });
+    connect(m_appUpdater, &AppUpdater::stateChanged, this, [this](AppUpdater::State) {
+        refreshVersionUpdateUi();
+    });
+    connect(m_appUpdater, &AppUpdater::downloadProgressChanged, this, [this](qint64, qint64, int) {
+        refreshVersionUpdateUi();
+    });
+    connect(m_appUpdater, &AppUpdater::updateDetected, this, [this](const UpdateReleaseInfo &info) {
+        updateSettingsNavBadge(true, info.version);
+    });
     connect(m_portScanTimer, &QTimer::timeout, this, &MainWindow::refreshPorts);
     m_portScanTimer->start(1000);
     m_statusPollTimer = new QTimer(this);
@@ -305,6 +392,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (!m_firmwareUploadActive) {
         closeSerialPort(true, true);
     }
+    saveAppSettings();
     QMainWindow::closeEvent(event);
 }
 
@@ -342,6 +430,19 @@ void MainWindow::showEvent(QShowEvent *event)
     QMainWindow::showEvent(event);
     positionParameterActionPanel();
     QTimer::singleShot(0, this, &MainWindow::positionParameterActionPanel);
+    if (!m_initialUpdateCheckScheduled && m_appUpdater) {
+        m_initialUpdateCheckScheduled = true;
+        bool ok = false;
+        int delayMs = qEnvironmentVariableIntValue("VECTOR_LINK_INITIAL_CHECK_DELAY_MS", &ok);
+        if (!ok || delayMs < 0) {
+            delayMs = 2500;
+        }
+        QTimer::singleShot(delayMs, this, [this]() {
+            if (m_appUpdater && m_appUpdater->state() == AppUpdater::State::Idle) {
+                m_appUpdater->checkForUpdates(true);
+            }
+        });
+    }
 }
 
 QString MainWindow::topDisplayModeText(DebugDisplayMode mode)
@@ -430,7 +531,7 @@ QWidget *MainWindow::createTopStatusPanel()
         label->setObjectName("topStatusIconCaption");
         label->setAlignment(Qt::AlignCenter);
         label->setFixedSize(20, 24);
-        label->setPixmap(makeFittedStatusIcon(iconPath, 16, QSize(18, 18)).pixmap(QSize(18, 18)));
+        label->setPixmap(UiIconUtils::pixmap(iconPath, QSize(18, 18), QSize(18, 16)));
         label->setToolTip(tooltip);
         return label;
     };
@@ -497,12 +598,45 @@ void MainWindow::setTopFault(DebugFault fault)
     refreshTopStatusUi();
 }
 
+void MainWindow::resetCurrentSpeedSetpoints(bool sendToDevice)
+{
+    ++m_runtimeSetpointResetEpoch;
+    if (m_resetDebugSliderState) {
+        m_resetDebugSliderState();
+    }
+    syncParameterUiValueByKey(QStringLiteral("current ref"), 0.0);
+    syncParameterUiValueByKey(QStringLiteral("speed ref"), 0.0);
+
+    if (sendToDevice && m_serial && m_serial->isOpen()) {
+        if (!m_paramExchangeActive) {
+            sendParameterWrite(0x0135, 0.0f);
+            sendParameterWrite(0x0129, 0.0f);
+        } else {
+            m_deferredSetpointZeroPending = true;
+        }
+    }
+}
+
+void MainWindow::flushDeferredSetpointZero()
+{
+    if (!m_deferredSetpointZeroPending || m_paramExchangeActive) {
+        return;
+    }
+    m_deferredSetpointZeroPending = false;
+    if (m_serial && m_serial->isOpen() && (m_deviceModeRaw == 0 || m_deviceErrorRaw != 0)) {
+        sendParameterWrite(0x0135, 0.0f);
+        sendParameterWrite(0x0129, 0.0f);
+    }
+}
+
 void MainWindow::applyDeviceStatus(int mode, int error)
 {
     const int previousMode = m_deviceModeRaw;
+    const int previousError = m_deviceErrorRaw;
     m_deviceModeRaw = mode;
     m_deviceErrorRaw = error;
 
+    const bool hasFault = (error != 0);
     DebugFault fault = DebugFault::None;
     if (error >= int(DebugFault::CurrentOffsetError) &&
         error <= int(DebugFault::OverTemperature)) {
@@ -510,7 +644,7 @@ void MainWindow::applyDeviceStatus(int mode, int error)
     }
     setTopFault(fault);
 
-    if (fault == DebugFault::None) {
+    if (!hasFault) {
         switch (mode) {
         case 1:
             setTopDisplayMode(DebugDisplayMode::CurrentMode);
@@ -531,16 +665,18 @@ void MainWindow::applyDeviceStatus(int mode, int error)
             setTopDisplayMode(DebugDisplayMode::MotorReleased);
             break;
         }
+    } else {
+        setTopDisplayMode(DebugDisplayMode::MotorReleased);
     }
 
-    if (fault != DebugFault::None) {
+    if (hasFault) {
         // A fault invalidates any calibration that was in progress.
         m_lastCalibrationMode = 0;
     } else if (mode == 4 || mode == 5) {
         m_lastCalibrationMode = mode;
     }
 
-    if (mode == 0 || fault != DebugFault::None) {
+    if (mode == 0 || hasFault) {
         m_debugRunLocked = false;
         if (m_sweepRunning) {
             // The firmware drops the excitation on its own; this only realigns
@@ -548,18 +684,23 @@ void MainWindow::applyDeviceStatus(int mode, int error)
             m_sweepRunning = false;
             resetSweepUi(false, QStringLiteral("扫频已中止"));
         }
-        if (previousMode == 1) {
-            syncParameterUiValueByKey(QStringLiteral("current ref"), 0.0);
-            if (m_serial && m_serial->isOpen() && !m_paramExchangeActive) {
-                sendParameterWrite(0x0135, 0.0f);
+        auto hasNonZeroCurrentOrSpeedRef = [this]() {
+            double val = 0.0;
+            if (readParameterUiValueByKey(QStringLiteral("current ref"), &val) && std::abs(val) > 1e-6) {
+                return true;
             }
-        } else if (previousMode == 2) {
-            syncParameterUiValueByKey(QStringLiteral("speed ref"), 0.0);
-            if (m_serial && m_serial->isOpen() && !m_paramExchangeActive) {
-                sendParameterWrite(0x0129, 0.0f);
+            if (readParameterUiValueByKey(QStringLiteral("speed ref"), &val) && std::abs(val) > 1e-6) {
+                return true;
             }
+            return false;
+        };
+        const bool leftRunningMode = (previousMode != 0 && mode == 0);
+        const bool faultEntered = (previousError == 0 && error != 0);
+        const bool faultJustCleared = (previousError != 0 && error == 0);
+        if (leftRunningMode || faultEntered || faultJustCleared || (hasFault && hasNonZeroCurrentOrSpeedRef())) {
+            resetCurrentSpeedSetpoints(true);
         }
-        if (m_lastCalibrationMode != 0 && fault == DebugFault::None) {
+        if (m_lastCalibrationMode != 0 && !hasFault) {
             const int completedMode = m_lastCalibrationMode;
             m_lastCalibrationMode = 0;
             syncCalibrationResultsForMode(completedMode);
@@ -651,6 +792,13 @@ void MainWindow::refreshTopStatusUi()
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::ChildPolished) {
+        auto *childEvent = static_cast<QChildEvent *>(event);
+        if (auto *label = qobject_cast<QLabel *>(childEvent->child())) {
+            label->setTextInteractionFlags(label->textInteractionFlags() | Qt::TextSelectableByMouse);
+        }
+    }
+
     const bool watchedLayoutAnchor = watched == m_topReserve ||
                                      watched == m_workArea ||
                                      (m_paramActionPanel && watched == m_paramActionPanel->parentWidget());

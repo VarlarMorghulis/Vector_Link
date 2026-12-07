@@ -550,7 +550,7 @@ void WaveTemperatureBar::paintEvent(QPaintEvent *event)
 
     painter.setPen(QColor("#4b5563"));
     QFont valueFont = font();
-    valueFont.setPointSize(9);
+    valueFont.setPixelSize(12);
     valueFont.setBold(true);
     painter.setFont(valueFont);
     const QString text = m_available

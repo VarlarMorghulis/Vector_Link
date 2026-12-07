@@ -14,6 +14,7 @@
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QStyle>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 #include <cmath>
@@ -204,22 +205,7 @@ QWidget *MainWindow::createAnalysisPanel()
     const QStringList tabTitles = {QStringLiteral("Current Test"),
                                    QStringLiteral("Speed Test")};
     for (int i = 0; i < tabTitles.size(); ++i) {
-        auto *tab = new QPushButton(tabTitles.at(i), tabBar);
-        tab->setObjectName("debugModeTab");
-        tab->setProperty("active", i == 0);
-        tab->setToolTip(tabTitles.at(i));
-        tab->setCursor(Qt::PointingHandCursor);
-        tab->setFocusPolicy(Qt::NoFocus);
-        tab->setFlat(true);
-        QFont tabFont = tab->font();
-        tabFont.setPixelSize(10);
-        tab->setFont(tabFont);
-        tab->setFixedHeight(20);
-        tab->setIcon(UiIconUtils::icon(QStringLiteral(":/debug_mode.png"),
-                                       QSize(12, 12),
-                                       QSize(9, 9)));
-        tab->setIconSize(QSize(12, 12));
-        tab->setFixedWidth(104);
+        auto *tab = makeModeTab(tabTitles.at(i), tabBar, i == 0);
         tabLayout->addWidget(tab);
         m_analysisTabs.append(tab);
 
@@ -351,6 +337,21 @@ QWidget *MainWindow::createAnalysisPanel()
             binding.decimals = spec.decimals;
             binding.page = pageIndex;
             m_analysisParams.append(binding);
+            // Sweep configuration is local until the user starts a sweep.
+            registerParameterUiBinding(QStringLiteral("analysis/%1").arg(spec.paramId), input,
+                [input, spec](double value) {
+                    const QSignalBlocker blocker(input);
+                    input->setText(QString::number(value, 'f', spec.decimals));
+                    resizeAnalysisInputToText(input);
+                },
+                [input, spec](double *value) {
+                    bool ok = false;
+                    const double parsed = input->text().toDouble(&ok);
+                    if (!ok || !std::isfinite(parsed)
+                        || (spec.hasRange && (parsed < spec.minimum || parsed > spec.maximum))) return false;
+                    *value = parsed;
+                    return true;
+                });
         }
         pageLayout->addStretch(1);
         scroll->setWidget(page);
@@ -595,7 +596,7 @@ void MainWindow::exportSweepCsv()
 
     const QString path = QFileDialog::getSaveFileName(this,
                                                       QStringLiteral("导出扫频结果"),
-                                                      QStringLiteral("sweep.csv"),
+                                                      csvExportPath(QStringLiteral("sweep.csv")),
                                                       QStringLiteral("CSV 文件 (*.csv)"));
     if (path.isEmpty()) {
         return;

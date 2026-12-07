@@ -26,15 +26,21 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVector>
+#include <QVariantMap>
 
 #include <functional>
 
 class QHBoxLayout;
 class QCloseEvent;
+class QProgressBar;
+class AppUpdater;
 
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
+    friend class SettingsIntegrationTest;
+    friend class SetpointSafetyTest;
+    friend class HiDpiIconTest;
 
 public:
     MainWindow(QWidget *parent = nullptr);
@@ -100,6 +106,7 @@ private:
         QString key;
         QObject *owner = nullptr;
         std::function<void(double)> writeUiValue;
+        std::function<bool(double *)> readUiValue;
     };
 
     struct ParamResponse
@@ -128,6 +135,13 @@ private:
         PositionMode,
         MotorIdentification,
         EncoderCalibration,
+    };
+
+    enum class ActiveEncoderTarget
+    {
+        None,
+        OnBoard,
+        External,
     };
 
     enum class DebugFault
@@ -175,7 +189,10 @@ private:
     WaveTemperatureBar *m_waveTemperatureBar = nullptr;
     QWidget *m_leftPanel = nullptr;
     QWidget *m_plotPanel = nullptr;
-    QWidget *m_emptyPanel = nullptr;
+    QWidget *m_settingsPanel = nullptr;
+    bool m_rememberParameters = false;
+    QString m_csvExportDirectory;
+    QVariantMap m_savedParameterValues;
     QWidget *m_firmwarePanel = nullptr;
     QWidget *m_parameterPanel = nullptr;
     QWidget *m_analysisPanel = nullptr;
@@ -236,6 +253,10 @@ private:
     bool m_suppressParamReadyRead = false;
     bool m_firmwareUploadActive = false;
     bool m_paramExchangeActive = false;
+    bool m_deferredSetpointZeroPending = false;
+    quint64 m_runtimeSetpointResetEpoch = 0;
+    quint64 m_statusEventEpoch = 0;
+    std::function<void()> m_resetDebugSliderState;
     bool m_statusPollPending = false;
     quint8 m_statusModeSeq = 0;
     quint8 m_statusErrorSeq = 0;
@@ -268,11 +289,22 @@ private:
     QElapsedTimer m_statusPollElapsed;
     QElapsedTimer m_waveAutoScaleElapsed;
     class FirmwareUpdater *m_firmwareUpdater = nullptr;
+    AppUpdater *m_appUpdater = nullptr;
+    bool m_initialUpdateCheckScheduled = false;
+    QWidget *m_versionMiddleSection = nullptr;
+    QLabel *m_versionStatusLabel = nullptr;
+    QProgressBar *m_versionDownloadProgress = nullptr;
+    QPushButton *m_versionPrimaryButton = nullptr;
 
     QWidget *createRail();
     QWidget *createLeftPanel();
     QWidget *createPlotPanel();
     QWidget *createFirmwarePanel();
+    QWidget *createSettingsPanel();
+    void loadAppSettings();
+    void saveAppSettings();
+    void restoreRememberedParameters();
+    QString csvExportPath(const QString &fileName) const;
     QWidget *createParameterPanel();
     QWidget *createControlCard();
     QWidget *createAnalysisPanel();
@@ -281,6 +313,7 @@ private:
     QWidget *createParameterActionPanel();
     QWidget *createTopStatusPanel();
     QPushButton *makeModeButton(const QString &iconPath, bool active = false);
+    QPushButton *makeModeTab(const QString &title, QWidget *parent, bool active);
     QPushButton *makeButton(const QString &text, bool primary = false);
     AxisUi createAxis(const QString &title,
                       const QString &unit,
@@ -327,11 +360,20 @@ private:
     void downloadAllParameters();
     void uploadAllParameters();
     void setParameterActionButtonsEnabled(bool enabled);
-    void registerParameterUiBinding(const QString &key, QObject *owner, std::function<void(double)> writeUiValue);
+    void registerParameterUiBinding(const QString &key, QObject *owner, std::function<void(double)> writeUiValue,
+                                    std::function<bool(double *)> readUiValue = {});
+    bool readParameterUiValueByKey(const QString &key, double *value) const;
+    ActiveEncoderTarget activeCalibrationEncoder() const;
+    bool checkAndHandleSensorlessMtpaConflict(const QString &changedKey,
+                                              double requestedValue,
+                                              QWidget *dialogParent);
+    void enforceSensorlessMtpaExclusivityAfterLoad(QWidget *dialogParent);
     void syncParameterUiValue(const QString &key, QObject *source, double value);
     void syncParameterUiValueByKey(const QString &key, double value);
     void syncParameterFromDevice(quint16 paramId, const QString &syncKey);
     void syncCalibrationResultsForMode(int completedMode);
+    void resetCurrentSpeedSetpoints(bool sendToDevice);
+    void flushDeferredSetpointZero();
     void applyDeviceStatus(int mode, int error);
     void updateDebugRunStopState();
     void ensureParameterPanelCreated();
@@ -351,6 +393,10 @@ private:
     static QString topFaultText(DebugFault fault);
     void closeSerialPort(bool expectedClose, bool requestMotorDisable = false);
     void handleUnexpectedSerialDisconnect();
+    void refreshVersionUpdateUi();
+    void handlePrimaryVersionAction();
+    void applyDownloadedAppUpdate();
+    void updateSettingsNavBadge(bool hasUpdate, const QString &latestVersion = QString());
     void setMode(int index);
 };
 #endif // MAINWINDOW_H

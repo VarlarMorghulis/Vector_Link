@@ -34,9 +34,6 @@ FIRMWARE_PROTOCOL_IDS = {
     "MOTOR_LIMIT_MAX_PHASE_RESISTANCE": 0x0111,
     "MOTOR_LIMIT_MAX_PHASE_INDUCTANCE": 0x0112,
     "MOTOR_LIMIT_MAX_CALIB_DUTY": 0x0113,
-    "MOTOR_CONTROL_A_OFFSET": 0x0114,
-    "MOTOR_CONTROL_B_OFFSET": 0x0115,
-    "MOTOR_CONTROL_C_OFFSET": 0x0116,
     "MOTOR_CONTROL_CURRENT_OUTPUT_LIMIT": 0x0117,
     "MOTOR_LIMIT_MAX_PHASE_CURRENT": 0x0118,
     "MOTOR_LIMIT_MIN_VBUS": 0x0119,
@@ -72,6 +69,7 @@ FIRMWARE_PROTOCOL_IDS = {
     "MOTOR_CONTROL_FW_MARGIN": 0x0136,
     "MOTOR_CONTROL_FW_RS_MARGIN": 0x0137,
     "MOTOR_CONTROL_FW_BW": 0x0138,
+    "MOTOR_CONTROL_FW_MAX_CURRENT": 0x0152,
     "MTPA_ID_MTPA": 0x0139,
     "FW_DID": 0x013A,
     "FW_US_MAG": 0x013B,
@@ -165,6 +163,8 @@ def load_catalog(workbook: Path):
             field = "MotorLimit.max_phase_inductance"
         if field in seen:
             continue
+        if "/" in field and all(part.strip() in seen for part in field.split("/") if part.strip()):
+            continue
         seen[field] = len(entries)
         bounds = range_values(values.get("B", ""))
         explicit_id = re.search(r"0x([0-9A-Fa-f]+)", field)
@@ -181,14 +181,15 @@ def load_catalog(workbook: Path):
             "External_Encoder.dir": 0x010D, "External_Encoder.offset": 0x010E,
             "MotorControl.isUseSensorless": 0x010F, "MotorControl.calib_current": 0x0110,
             "MotorLimit.max_phase_resistance": 0x0111, "MotorLimit.max_phase_inductance": 0x0112,
-            "MotorLimit.max_calib_duty": 0x0113, "MotorControl.A_Offset": 0x0114,
-            "MotorControl.B_Offset": 0x0115, "MotorControl.C_Offset": 0x0116,
+            "MotorLimit.max_calib_duty": 0x0113,
             "MotorControl.current_output_limit": 0x0117, "MotorLimit.max_phase_current": 0x0118,
             "MotorLimit.min_vbus": 0x0119, "MotorLimit.max_vbus": 0x011A,
             "MotorControl.speed_output_limit": 0x011B, "MotorLimit.max_speed": 0x011C,
             "MotorLimit.max_temp": 0x011D, "CANMsg.node_id": 0x011E,
             "CANMsg.baudrate": 0x011F, "MotorLimit.can_hb_timeout": 0x0120,
             "MotorControl.isUseCurrentDecoupling": 0x0121, "MotorControl.isUseMTPA_FW": 0x0122,
+            "MotorControl.fw_max_current": 0x0152, "MotorControl.fw_margin": 0x0136,
+            "MotorControl.fw_bw": 0x0138,
             "MotorControl.iqRef": 0x0123, "MotorControl.is_ref": 0x0135,
             "MotorControl.id_Kp": 0x0124, "MotorControl.id_Ki": 0x0125,
             "MotorControl.iq_Kp": 0x0126, "MotorControl.iq_Ki": 0x0127,
@@ -201,6 +202,8 @@ def load_catalog(workbook: Path):
             "MotorControl.pos_Dec": 0x0134, "MotorControl.sl_if_speed": 0x013D,
             "MotorControl.sl_if_lock": 0x013E, "MotorControl.sl_if_ramp": 0x013F,
             "MotorControl.sl_redrag_hyst": 0x0143,
+            "MotorControl.speed_PI_rate": 0x8030,
+            "上位机计算（-3dB 插值）": 0x803C,
         }
         # Rows such as the host-computed bandwidth result and the reserved PI
         # weight remain in the workbook for documentation but have no runtime

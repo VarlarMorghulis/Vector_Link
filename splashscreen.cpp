@@ -87,20 +87,25 @@ void SplashScreen::paintEvent(QPaintEvent *event)
     painter.setPen(QPen(QColor(255, 255, 255, 235), 1));
     painter.drawPath(cardPath);
 
+    const qreal dpr = qMax<qreal>(1.0, devicePixelRatioF());
     const QSize logoSize(132, 132);
-    const QPixmap logo = m_logo.scaled(logoSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    const QPoint logoTopLeft((width() - logo.width()) / 2, 54);
+    QPixmap logo = m_logo.scaled(QSize(qRound(logoSize.width() * dpr), qRound(logoSize.height() * dpr)),
+                                 Qt::KeepAspectRatio,
+                                 Qt::SmoothTransformation);
+    logo.setDevicePixelRatio(dpr);
+    const QSizeF logicalLogoSize = logo.deviceIndependentSize();
+    const QPointF logoTopLeft((width() - logicalLogoSize.width()) / 2.0, 54.0);
     painter.drawPixmap(logoTopLeft, logo);
 
     QFont versionFont = font();
-    versionFont.setPointSize(16);
+    versionFont.setPixelSize(21);
     versionFont.setWeight(QFont::DemiBold);
     painter.setFont(versionFont);
     painter.setPen(QColor("#111827"));
     painter.drawText(QRectF(0, 202, width(), 34), Qt::AlignCenter, "Vector-Link");
 
     QFont nameFont = font();
-    nameFont.setPointSize(9);
+    nameFont.setPixelSize(12);
     painter.setFont(nameFont);
     painter.setPen(QColor("#64748b"));
     painter.drawText(QRectF(0, 232, width(), 22), Qt::AlignCenter, FirmwareVersionText);

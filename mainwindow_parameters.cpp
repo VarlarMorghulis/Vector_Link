@@ -59,6 +59,30 @@ float readFloat32(const QByteArray &data, int offset)
     return value;
 }
 
+template <typename OnUnwind>
+struct ParamExchangeGuard
+{
+    bool &flag;
+    bool wasActive;
+    OnUnwind onUnwind;
+
+    ParamExchangeGuard(bool &activeFlag, OnUnwind callback)
+        : flag(activeFlag)
+        , wasActive(activeFlag)
+        , onUnwind(std::move(callback))
+    {
+        flag = true;
+    }
+
+    ~ParamExchangeGuard()
+    {
+        flag = wasActive;
+        if (!flag) {
+            onUnwind();
+        }
+    }
+};
+
 class ParameterBinaryDotButton final : public QAbstractButton
 {
 public:
@@ -275,6 +299,7 @@ void MainWindow::processSerialRxBuffer()
         if (type == VectorLinkProtocol::FrameTypeEvent &&
             op == VectorLinkProtocol::OpStatusEvent &&
             payloadLen >= 2) {
+            ++m_statusEventEpoch;
             applyDeviceStatus(quint8(frame.at(8)), quint8(frame.at(9)));
             continue;
         }
@@ -406,12 +431,12 @@ bool MainWindow::readParameterValue(quint16 paramId, float *value)
         return false;
     }
 
-    const bool wasActive = m_paramExchangeActive;
-    m_paramExchangeActive = true;
+    ParamExchangeGuard exchangeGuard(m_paramExchangeActive, [this]() {
+        flushDeferredSetpointZero();
+    });
     const quint8 seq = m_paramSeq++;
     const QByteArray frame = VectorLinkProtocol::buildReadParamFrame(paramId, seq);
     if (m_serial->write(frame) != frame.size()) {
-        m_paramExchangeActive = wasActive;
         return false;
     }
     m_serial->flush();
@@ -425,11 +450,9 @@ bool MainWindow::readParameterValue(quint16 paramId, float *value)
                                   value,
                                   &status,
                                   1200)) {
-        m_paramExchangeActive = wasActive;
         return false;
     }
 
-    m_paramExchangeActive = wasActive;
     return status == 0;
 }
 
@@ -458,12 +481,12 @@ bool MainWindow::sendParameterWriteConfirmed(quint16 paramId, float value, float
         return false;
     }
 
-    const bool wasActive = m_paramExchangeActive;
-    m_paramExchangeActive = true;
+    ParamExchangeGuard exchangeGuard(m_paramExchangeActive, [this]() {
+        flushDeferredSetpointZero();
+    });
     const quint8 seq = m_paramSeq++;
     const QByteArray frame = VectorLinkProtocol::buildWriteParamFrame(paramId, value, seq, true);
     if (m_serial->write(frame) != frame.size()) {
-        m_paramExchangeActive = wasActive;
         return false;
     }
     m_serial->flush();
@@ -478,14 +501,12 @@ bool MainWindow::sendParameterWriteConfirmed(quint16 paramId, float value, float
                                   &responseValue,
                                   &status,
                                   1200)) {
-        m_paramExchangeActive = wasActive;
         return false;
     }
 
     if (confirmedValue) {
         *confirmedValue = responseValue;
     }
-    m_paramExchangeActive = wasActive;
     if (status != 0) {
         return false;
     }
@@ -525,14 +546,17 @@ bool MainWindow::saveParametersToFlash()
 bool MainWindow::writeModeCommand(int mode, float *confirmedMode)
 {
     float responseValue = 0.0f;
+    const quint64 eventEpochBefore = m_statusEventEpoch;
     const bool ok = sendParameterWriteConfirmed(ParamMode, float(mode), &responseValue);
     if (confirmedMode) {
         *confirmedMode = responseValue;
     }
-    if (ok) {
-        applyDeviceStatus(int(std::lround(responseValue)), m_deviceErrorRaw);
-    } else if (confirmedMode) {
-        applyDeviceStatus(int(std::lround(responseValue)), m_deviceErrorRaw);
+    if (m_statusEventEpoch == eventEpochBefore) {
+        if (ok) {
+            applyDeviceStatus(int(std::lround(responseValue)), m_deviceErrorRaw);
+        } else if (confirmedMode) {
+            applyDeviceStatus(int(std::lround(responseValue)), m_deviceErrorRaw);
+        }
     }
     return ok;
 }
@@ -659,10 +683,7 @@ void MainWindow::syncCalibrationResultsForMode(int completedMode)
 
     if (completedMode == 4) {
         // R / L / flux identification also rewrites the current-loop gains, so
-        // the readback has to cover the offsets, the motor model and the gains.
-        syncParameterFromDevice(0x0114, QStringLiteral("current offset a"));
-        syncParameterFromDevice(0x0115, QStringLiteral("current offset b"));
-        syncParameterFromDevice(0x0116, QStringLiteral("current offset c"));
+        // the readback has to cover the motor model and the gains.
         syncParameterFromDevice(0x0100, QStringLiteral("pole pairs"));
         syncParameterFromDevice(0x0101, QStringLiteral("phase resistance"));
         syncParameterFromDevice(0x0102, QStringLiteral("d axis inductance"));
@@ -674,8 +695,14 @@ void MainWindow::syncCalibrationResultsForMode(int completedMode)
         syncParameterFromDevice(0x0127, QStringLiteral("iq ki"));
         syncParameterFromDevice(0x0128, QStringLiteral("current bandwidth"));
     } else if (completedMode == 5) {
-        syncParameterFromDevice(0x010D, QStringLiteral("External direction"));
-        syncParameterFromDevice(0x010E, QStringLiteral("External offset"));
+        const ActiveEncoderTarget target = activeCalibrationEncoder();
+        if (target == ActiveEncoderTarget::OnBoard) {
+            syncParameterFromDevice(0x0108, QStringLiteral("On Board direction"));
+            syncParameterFromDevice(0x0109, QStringLiteral("On Board offset"));
+        } else if (target == ActiveEncoderTarget::External) {
+            syncParameterFromDevice(0x010D, QStringLiteral("External direction"));
+            syncParameterFromDevice(0x010E, QStringLiteral("External offset"));
+        }
     }
 }
 
@@ -692,7 +719,8 @@ void MainWindow::setParameterActionButtonsEnabled(bool enabled)
     }
 }
 
-void MainWindow::registerParameterUiBinding(const QString &key, QObject *owner, std::function<void(double)> writeUiValue)
+void MainWindow::registerParameterUiBinding(const QString &key, QObject *owner, std::function<void(double)> writeUiValue,
+                                            std::function<bool(double *)> readUiValue)
 {
     if (key.trimmed().isEmpty() || owner == nullptr || !writeUiValue) {
         return;
@@ -702,7 +730,97 @@ void MainWindow::registerParameterUiBinding(const QString &key, QObject *owner, 
     binding.key = key.trimmed();
     binding.owner = owner;
     binding.writeUiValue = std::move(writeUiValue);
+    binding.readUiValue = std::move(readUiValue);
     m_parameterUiBindings.append(binding);
+}
+
+bool MainWindow::readParameterUiValueByKey(const QString &key, double *value) const
+{
+    if (value == nullptr || key.trimmed().isEmpty()) {
+        return false;
+    }
+
+    const QString normalizedKey = key.trimmed();
+    for (const auto &binding : m_parameterUiBindings) {
+        if (binding.key == normalizedKey && binding.readUiValue) {
+            double current = 0.0;
+            if (binding.readUiValue(&current) && std::isfinite(current)) {
+                *value = current;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+MainWindow::ActiveEncoderTarget MainWindow::activeCalibrationEncoder() const
+{
+    double onBoardVal = 0.0;
+    double externalVal = 1.0;
+    const bool hasOnBoard = readParameterUiValueByKey(QStringLiteral("On Board encoder enable"), &onBoardVal);
+    const bool hasExternal = readParameterUiValueByKey(QStringLiteral("External encoder enable"), &externalVal);
+    if (hasOnBoard && onBoardVal >= 0.5) {
+        return ActiveEncoderTarget::OnBoard;
+    }
+    if ((!hasExternal && !hasOnBoard) || (hasExternal && externalVal >= 0.5)) {
+        return ActiveEncoderTarget::External;
+    }
+    return ActiveEncoderTarget::None;
+}
+
+bool MainWindow::checkAndHandleSensorlessMtpaConflict(const QString &changedKey,
+                                                      double requestedValue,
+                                                      QWidget *dialogParent)
+{
+    const QString normalized = changedKey.trimmed();
+    const QString sensorlessKey = QStringLiteral("Sensorless enable");
+    const QString mtpaKey = QStringLiteral("MTPA/Field Weakening enable");
+    if (requestedValue < 0.5 || (normalized != sensorlessKey && normalized != mtpaKey)) {
+        return false;
+    }
+
+    ensureParameterPanelCreated();
+    const QString otherKey = (normalized == sensorlessKey) ? mtpaKey : sensorlessKey;
+    double otherValue = 0.0;
+    if (!readParameterUiValueByKey(otherKey, &otherValue) || otherValue < 0.5) {
+        return false;
+    }
+
+    syncParameterUiValueByKey(normalized, 0.0);
+    const QString revertedLabel = (normalized == sensorlessKey)
+                                      ? QStringLiteral("Sensorless Enable")
+                                      : QStringLiteral("MTPA/FW Enable");
+    StyledMessageDialog::warning(
+        dialogParent ? dialogParent : this,
+        QStringLiteral("\u53c2\u6570\u51b2\u7a81"),
+        QStringLiteral("MTPA/FW Enable \u4e0e Sensorless Enable \u65e0\u6cd5\u540c\u65f6\u4f7f\u80fd\uff0c\u5df2\u5c06 %1 \u5f3a\u5236\u8bbe\u4e3a\u5931\u80fd\u72b6\u6001\u3002")
+            .arg(revertedLabel));
+    return true;
+}
+
+void MainWindow::enforceSensorlessMtpaExclusivityAfterLoad(QWidget *dialogParent)
+{
+    const QString sensorlessKey = QStringLiteral("Sensorless enable");
+    const QString mtpaKey = QStringLiteral("MTPA/Field Weakening enable");
+    double sensorlessVal = 0.0;
+    double mtpaVal = 0.0;
+    if (!readParameterUiValueByKey(sensorlessKey, &sensorlessVal) ||
+        !readParameterUiValueByKey(mtpaKey, &mtpaVal) ||
+        sensorlessVal < 0.5 ||
+        mtpaVal < 0.5) {
+        return;
+    }
+
+    syncParameterUiValueByKey(mtpaKey, 0.0);
+    if (m_serial && m_serial->isOpen() && !m_paramExchangeActive) {
+        sendParameterWrite(0x0122, 0.0f);
+    }
+    if (isVisible()) {
+        StyledMessageDialog::warning(
+            dialogParent ? dialogParent : this,
+            QStringLiteral("\u53c2\u6570\u51b2\u7a81"),
+            QStringLiteral("MTPA/FW Enable \u4e0e Sensorless Enable \u65e0\u6cd5\u540c\u65f6\u4f7f\u80fd\uff0c\u5df2\u5c06 MTPA/FW Enable \u5f3a\u5236\u8bbe\u4e3a\u5931\u80fd\u72b6\u6001\u3002"));
+    }
 }
 
 void MainWindow::syncParameterUiValue(const QString &key, QObject *source, double value)
@@ -742,6 +860,19 @@ void MainWindow::downloadAllParameters()
     }
 
     setParameterActionButtonsEnabled(false);
+    {
+        double sensorlessVal = 0.0;
+        double mtpaVal = 0.0;
+        readParameterUiValueByKey(QStringLiteral("Sensorless enable"), &sensorlessVal);
+        readParameterUiValueByKey(QStringLiteral("MTPA/Field Weakening enable"), &mtpaVal);
+        float confirmed = 0.0f;
+        if (sensorlessVal < 0.5) {
+            sendParameterWriteConfirmed(0x010F, 0.0f, &confirmed);
+        }
+        if (mtpaVal < 0.5) {
+            sendParameterWriteConfirmed(0x0122, 0.0f, &confirmed);
+        }
+    }
     for (const auto &binding : std::as_const(m_parameterBindings)) {
         if (!binding.writable || !binding.readUiValue) {
             continue;
@@ -821,6 +952,7 @@ void MainWindow::uploadAllParameters()
         syncParameterUiValueByKey(entry.second, double(value));
     }
 
+    enforceSensorlessMtpaExclusivityAfterLoad(this);
     setParameterActionButtonsEnabled(true);
     StyledMessageDialog::information(this, QString::fromUtf8("参数已读取"), QString::fromUtf8("已读取设备当前参数。"));
 }
@@ -828,7 +960,6 @@ void MainWindow::uploadAllParameters()
 QWidget *MainWindow::createParameterPanel()
 {
     m_parameterBindings.clear();
-    m_parameterUiBindings.clear();
 
     struct NumericRow {
         QString name;
@@ -1054,11 +1185,22 @@ QWidget *MainWindow::createParameterPanel()
         choiceLayout->addWidget(disableIcon, 0, Qt::AlignVCenter);
         choiceLayout->addStretch(1);
 
-        registerParameterUiBinding(syncKey, editor, applyChoice);
+        registerParameterUiBinding(syncKey, editor, applyChoice, [enableButton](double *value) {
+            *value = enableButton->isChecked() ? 1.0 : 0.0;
+            return true;
+        });
         auto commitChoice = [this, syncKey, editor, applyChoice, paramId, editable](double value) {
+            if (!editable) {
+                return;
+            }
+            if (checkAndHandleSensorlessMtpaConflict(syncKey, value, editor)) {
+                return;
+            }
             applyChoice(value);
-            if (!editable || (paramId >= 0 && !sendParameterWrite(quint16(paramId), float(value)))) return;
             syncParameterUiValue(syncKey, editor, value);
+            if (paramId >= 0) {
+                sendParameterWrite(quint16(paramId), float(value));
+            }
         };
         QObject::connect(enableButton, &QAbstractButton::clicked, editor, [commitChoice]() { commitChoice(1.0); });
         QObject::connect(disableButton, &QAbstractButton::clicked, editor, [commitChoice]() { commitChoice(0.0); });
@@ -1071,6 +1213,7 @@ QWidget *MainWindow::createParameterPanel()
                 if (readParameterValue(quint16(paramId), &value)) {
                     applyChoice(value);
                     syncParameterUiValue(syncKey, editor, value);
+                    enforceSensorlessMtpaExclusivityAfterLoad(editor);
                 }
             });
             ParameterBinding binding;
@@ -1269,7 +1412,7 @@ QWidget *MainWindow::createParameterPanel()
 
         auto *uploadButton = makeUploadButton(editor);
         auto *explainButton = makeExplainButton(editor, spec.name, spec.comment, rangeDescription(spec));
-        registerParameterUiBinding(spec.syncKey, editor, applyValueToUi);
+        registerParameterUiBinding(spec.syncKey, editor, applyValueToUi, readCurrentUiValue);
         if (spec.paramId >= 0) {
             QObject::connect(uploadButton, &QPushButton::clicked, editor,
                              [this, spec, editor, applyValueToUi]() {
@@ -1423,7 +1566,7 @@ QWidget *MainWindow::createParameterPanel()
         }
         auto *uploadButton = makeUploadButton(editor);
         auto *explainButton = makeExplainButton(editor, parameter, comment, items.join(QStringLiteral(" / ")));
-        registerParameterUiBinding(syncKey, editor, applyComboValue);
+        registerParameterUiBinding(syncKey, editor, applyComboValue, readComboValue);
         if (paramId >= 0) {
             QObject::connect(uploadButton, &QPushButton::clicked, editor,
                              [this, paramId, syncKey, editor, applyComboValue]() {
@@ -1716,7 +1859,7 @@ QWidget *MainWindow::createParameterPanel()
     // the other speed parameters; the firmware converts it to its internal
     // electrical rad/s with 2*pi*pole_pairs. The three times are seconds on both
     // sides, so the host applies no conversion to any of them.
-    NumericRow ifSpeedRow = rangedRow("IF Speed", "Turns/s", "10", 5.0, 20.0, 1.0, 1, false,
+    NumericRow ifSpeedRow = rangedRow("IF Speed", "Turns/s", "10", 0.5, 30.0, 0.5, 1, false,
                                       QStringLiteral("磁链观测器切入速度"));
     ifSpeedRow.paramId = 0x013D;
     addSensorlessLabel(ifSpeedRow.name, 1);
@@ -1747,17 +1890,14 @@ QWidget *MainWindow::createParameterPanel()
     pages->addWidget(makeEditorPage({
         rangedRow("Calib Current", "A", "5", 1.0, 30.0, 1.0, 1, false, QStringLiteral("辨识和校准模式下的电流")),
         rangedRow("Max Phase Resistance", "mΩ", "500", 200.0, 5000.0, 10.0, 1, false, QStringLiteral("最大相电阻容限")),
-        rangedRow("Max Phase Inductance", "mH", "2", 1.0, 10.0, 0.1, 1, false, QStringLiteral("最大相电感容限")),
+        rangedRow("Max Phase Inductance", "μH", "2000", 1000.0, 10000.0, 0.1, 1, false, QStringLiteral("最大相电感容限")),
         rangedRow("Max Calib Duty", "", "0.30", 0.1, 0.5, 0.01, 2, false, QStringLiteral("磁链校准中IF强拖最大占空比")),
     }, 0x0110));
 
     pages->addWidget(makeEditorPage({
-        numericRow("Current Offset A", "", "2048", QStringLiteral("A相电流采样零偏"), 1),
-        numericRow("Current Offset B", "", "2048", QStringLiteral("B相电流采样零偏"), 1),
-        numericRow("Current Offset C", "", "2048", QStringLiteral("C相电流采样零偏"), 1),
-        rangedRow("Current Output Limit", "A", "5", 0.1, 50.0, 0.0, 2, false, QStringLiteral("电流输出限制")),
+        rangedRow("Current Output Limit", "A", "5", 0.1, 40.0, 0.0, 2, false, QStringLiteral("电流输出限制")),
         rangedRow("Max Phase Current", "A", "10", 5.0, 75.0, 1.0, 1, false, QStringLiteral("最大相电流容限")),
-    }, 0x0114));
+    }, 0x0117));
     pages->addWidget(makeEditorPage({
         rangedRow("Min DC Input", "V", "13", 10.0, 16.0, 0.1, 1, false, QStringLiteral("最小母线电压容限")),
         rangedRow("Max DC Input", "V", "45", 40.0, 50.0, 0.1, 1, false, QStringLiteral("最大母线电压容限")),
@@ -1799,7 +1939,7 @@ QWidget *MainWindow::createParameterPanel()
                                    QStringLiteral("Baudrate"),
                                    canEditor,
                                    true,
-                                   0),
+                                   5),
                          1, 1, Qt::AlignVCenter);
 
     auto *timeoutLabel = new QLabel("Timeout", canEditor);
@@ -1817,24 +1957,96 @@ QWidget *MainWindow::createParameterPanel()
     auto *advancedEditor = new QWidget(pages);
     advancedEditor->setObjectName("parameterEditorPage");
     advancedEditor->setAttribute(Qt::WA_StyledBackground, true);
-    auto *advancedLayout = new QGridLayout(advancedEditor);
-    advancedLayout->setContentsMargins(18, 22, 18, 22);
-    advancedLayout->setHorizontalSpacing(10);
-    advancedLayout->setVerticalSpacing(10);
-    auto addAdvancedChoice = [&](int row, const QString &label, const QString &comment,
-                                 const QString &syncKey, int paramId, bool defaultValue) {
-        auto *name = new QLabel(label, advancedEditor);
+    advancedEditor->setFocusPolicy(Qt::ClickFocus);
+    auto *advancedLayout = new QVBoxLayout(advancedEditor);
+    advancedLayout->setContentsMargins(12, 22, 12, 22);
+    advancedLayout->setSpacing(16);
+
+    auto *topGrid = new QGridLayout;
+    topGrid->setContentsMargins(17, 0, 17, 0);
+    topGrid->setHorizontalSpacing(10);
+    topGrid->setVerticalSpacing(6);
+    {
+        auto *name = new QLabel(QStringLiteral("DQ Decoupling Enable"), advancedEditor);
         name->setObjectName("paramEditLabel");
-        advancedLayout->addWidget(name, row, 0, Qt::AlignVCenter);
-        advancedLayout->addWidget(makeBinaryChoiceEditor(defaultValue, comment, label, syncKey,
-                                                          paramId, advancedEditor), row, 1, Qt::AlignVCenter);
+        name->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+        topGrid->addWidget(name, 0, 0, Qt::AlignVCenter);
+        topGrid->addWidget(makeBinaryChoiceEditor(false,
+                                                  QStringLiteral("dq轴前馈解耦使能"),
+                                                  QStringLiteral("DQ Decoupling Enable"),
+                                                  QStringLiteral("DQ decoupling enable"),
+                                                  0x0121,
+                                                  advancedEditor),
+                           0, 1, Qt::AlignVCenter);
+    }
+    topGrid->setColumnStretch(1, 1);
+    advancedLayout->addLayout(topGrid);
+
+    auto *mtpaSection = new QWidget(advancedEditor);
+    mtpaSection->setObjectName("parameterGroupSection");
+    mtpaSection->setFocusPolicy(Qt::ClickFocus);
+    auto *mtpaSectionLayout = new QVBoxLayout(mtpaSection);
+    mtpaSectionLayout->setContentsMargins(0, 0, 0, 0);
+    mtpaSectionLayout->setSpacing(2);
+
+    auto *mtpaTitle = new QLabel(QStringLiteral("MTPA/FW"), mtpaSection);
+    mtpaTitle->setObjectName("parameterGroupTitle");
+    mtpaTitle->setAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
+    mtpaTitle->setFixedHeight(20);
+    mtpaSectionLayout->addWidget(mtpaTitle);
+
+    auto *mtpaGroup = new QFrame(mtpaSection);
+    mtpaGroup->setObjectName("parameterGroupBox");
+    mtpaGroup->setFocusPolicy(Qt::ClickFocus);
+
+    auto *mtpaGroupLayout = new QVBoxLayout(mtpaGroup);
+    mtpaGroupLayout->setContentsMargins(16, 10, 16, 12);
+    mtpaGroupLayout->setSpacing(0);
+
+    auto *mtpaGrid = new QGridLayout;
+    mtpaGrid->setContentsMargins(0, 0, 0, 0);
+    mtpaGrid->setHorizontalSpacing(10);
+    mtpaGrid->setVerticalSpacing(6);
+
+    auto addMtpaLabel = [mtpaGrid, mtpaGroup](const QString &text, int row) {
+        auto *label = new QLabel(text, mtpaGroup);
+        label->setObjectName("paramEditLabel");
+        label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+        mtpaGrid->addWidget(label, row, 0, Qt::AlignVCenter);
     };
-    addAdvancedChoice(0, QStringLiteral("DQ Decoupling Enable"), QStringLiteral("dq轴前馈解耦使能"),
-                      QStringLiteral("DQ decoupling enable"), 0x0121, false);
-    addAdvancedChoice(1, QStringLiteral("MTPA/Field Weakening Enable"), QStringLiteral("MTPA/弱磁控制使能"),
-                      QStringLiteral("MTPA/Field Weakening enable"), 0x0122, false);
-    advancedLayout->setColumnStretch(1, 1);
-    advancedLayout->setRowStretch(2, 1);
+
+    addMtpaLabel(QStringLiteral("MTPA/Field Weakening Enable"), 0);
+    mtpaGrid->addWidget(makeBinaryChoiceEditor(false,
+                                               QStringLiteral("MTPA/弱磁控制使能"),
+                                               QStringLiteral("MTPA/Field Weakening Enable"),
+                                               QStringLiteral("MTPA/Field Weakening enable"),
+                                               0x0122,
+                                               mtpaGroup),
+                        0, 1, Qt::AlignVCenter);
+
+    NumericRow fwMaxCurrentRow = rangedRow("FW Max Current", "A", "5", 0.0, 40.0, 0.5, 1, false,
+                                           QStringLiteral("最大弱磁电流（设0则仅启用MTPA不弱磁）"));
+    fwMaxCurrentRow.paramId = 0x0152;
+    addMtpaLabel(fwMaxCurrentRow.name, 1);
+    mtpaGrid->addWidget(makeNumericEditor(fwMaxCurrentRow, mtpaGroup), 1, 1, Qt::AlignVCenter);
+
+    NumericRow fwMarginRow = rangedRow("FW Voltage Margin", "", "0.90", 0.80, 0.93, 0.01, 2, false,
+                                       QStringLiteral("弱磁电压利用率阈值"));
+    fwMarginRow.paramId = 0x0136;
+    addMtpaLabel(fwMarginRow.name, 2);
+    mtpaGrid->addWidget(makeNumericEditor(fwMarginRow, mtpaGroup), 2, 1, Qt::AlignVCenter);
+
+    NumericRow fwBwRow = rangedRow("FW Bandwidth", "rad/s", "20", 1.0, 100.0, 1.0, 1, false,
+                                   QStringLiteral("弱磁电压环响应带宽"));
+    fwBwRow.paramId = 0x0138;
+    addMtpaLabel(fwBwRow.name, 3);
+    mtpaGrid->addWidget(makeNumericEditor(fwBwRow, mtpaGroup), 3, 1, Qt::AlignVCenter);
+
+    mtpaGrid->setColumnStretch(1, 1);
+    mtpaGroupLayout->addLayout(mtpaGrid);
+    mtpaSectionLayout->addWidget(mtpaGroup);
+    advancedLayout->addWidget(mtpaSection);
+    advancedLayout->addStretch(1);
     pages->addWidget(advancedEditor);
 
     auto updateMenuState = [menuButtons](QPushButton *activeButton) {

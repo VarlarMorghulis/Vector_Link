@@ -18,7 +18,7 @@ internal static class VectorLinkLauncher
         }
     }
 
-    private static int Main()
+    private static int Main(string[] args)
     {
         var assembly = Assembly.GetExecutingAssembly();
         using (var payload = assembly.GetManifestResourceStream(PayloadResourceName))
@@ -34,8 +34,9 @@ internal static class VectorLinkLauncher
                 hash.Substring(0, 16));
             var appPath = Path.Combine(root, "Vector_Link.exe");
             var platformPath = Path.Combine(root, "platforms", "qwindows.dll");
+            var tlsPath = Path.Combine(root, "tls", "qschannelbackend.dll");
 
-            if (!File.Exists(appPath) || !File.Exists(platformPath))
+            if (!File.Exists(appPath) || !File.Exists(platformPath) || !File.Exists(tlsPath))
             {
                 var staging = root + ".staging-" + Process.GetCurrentProcess().Id;
                 if (Directory.Exists(staging))
@@ -47,6 +48,8 @@ internal static class VectorLinkLauncher
                 Directory.CreateDirectory(Path.Combine(staging, "platforms"));
                 if (!File.Exists(Path.Combine(staging, "platforms", "qwindows.dll")))
                     throw new InvalidOperationException("Embedded Qt platform plugin is missing.");
+                if (!File.Exists(Path.Combine(staging, "tls", "qschannelbackend.dll")))
+                    throw new InvalidOperationException("Embedded Qt TLS plugin is missing.");
                 if (Directory.Exists(root))
                     Directory.Delete(root, true);
                 Directory.Move(staging, root);
@@ -57,6 +60,21 @@ internal static class VectorLinkLauncher
                 WorkingDirectory = root,
                 UseShellExecute = false
             };
+            if (args != null && args.Length > 0)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    var arg = args[i] ?? string.Empty;
+                    var quoted = "\"" + arg.Replace("\"", "\\\"") + "\"";
+                    startInfo.Arguments = i == 0 ? quoted : (startInfo.Arguments + " " + quoted);
+                }
+            }
+            var outerLocation = assembly.Location;
+            if (!string.IsNullOrEmpty(outerLocation))
+                startInfo.EnvironmentVariables["VECTOR_LINK_LAUNCHER_EXE"] = outerLocation;
+            startInfo.EnvironmentVariables["VECTOR_LINK_LAUNCHER_PID"] =
+                Process.GetCurrentProcess().Id.ToString();
+
             using (var app = Process.Start(startInfo))
             {
                 if (app == null)

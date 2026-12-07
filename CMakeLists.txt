@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(Vector_Link VERSION 0.1 LANGUAGES CXX RC)
+project(Vector_Link VERSION 2026.11.0 LANGUAGES CXX RC)
 
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
@@ -50,11 +50,15 @@ endif()
 unset(_vector_link_has_qt_prefix)
 unset(_vector_link_prefix)
 
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets SerialPort PrintSupport)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets SerialPort PrintSupport)
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets SerialPort PrintSupport Network)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets SerialPort PrintSupport Network)
 
 set(PROJECT_SOURCES
         main.cpp
+        appupdater.cpp
+        appupdater.h
+        releasenotesdialog.cpp
+        releasenotesdialog.h
         firmwareupdater.cpp
         firmwareupdater.h
         firmwareprogressbar.cpp
@@ -74,6 +78,7 @@ set(PROJECT_SOURCES
         mainwindow_parameters.cpp
         mainwindow_plot.cpp
         mainwindow_serial.cpp
+        mainwindow_settings.cpp
         plotwidget.cpp
         plotwidget.h
         bodeplot.cpp
@@ -122,10 +127,13 @@ else()
     endif()
 endif()
 
+target_compile_definitions(Vector_Link PRIVATE VECTOR_LINK_VERSION="${PROJECT_VERSION}")
+
 target_link_libraries(Vector_Link PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
     Qt${QT_VERSION_MAJOR}::SerialPort
     Qt${QT_VERSION_MAJOR}::PrintSupport
+    Qt${QT_VERSION_MAJOR}::Network
 )
 
 # Qt for iOS sets MACOSX_BUNDLE_GUI_IDENTIFIER automatically since Qt 6.1.
@@ -158,6 +166,18 @@ endif()
 option(BUILD_TESTING "Build Vector Link regression tests" OFF)
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(appupdater_test
+        tests/appupdater_test.cpp
+        appupdater.cpp
+        appupdater.h
+    )
+    target_link_libraries(appupdater_test PRIVATE
+        Qt${QT_VERSION_MAJOR}::Core
+        Qt${QT_VERSION_MAJOR}::Network
+    )
+    target_include_directories(appupdater_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME appupdater_test COMMAND appupdater_test)
+
     add_executable(waveformcsv_test tests/waveformcsv_test.cpp waveformcsv.cpp waveformcsv.h)
     target_link_libraries(waveformcsv_test PRIVATE Qt${QT_VERSION_MAJOR}::Core)
     target_include_directories(waveformcsv_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -213,5 +233,41 @@ if(BUILD_TESTING)
         add_test(NAME bodeplot_dpi_${_plot_scale} COMMAND bodeplot_test -platform offscreen)
         set_tests_properties(bodeplot_dpi_${_plot_scale} PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM_PLUGIN_PATH=${_bode_qt_platforms};QT_SCALE_FACTOR=${_plot_scale}")
+    endforeach()
+
+    set(SETPOINT_TEST_SOURCES ${PROJECT_SOURCES})
+    list(REMOVE_ITEM SETPOINT_TEST_SOURCES main.cpp resources/app.rc)
+    add_executable(setpoint_safety_test
+        tests/setpoint_safety_test.cpp
+        ${SETPOINT_TEST_SOURCES}
+    )
+    target_compile_definitions(setpoint_safety_test PRIVATE VECTOR_LINK_VERSION="${PROJECT_VERSION}")
+    target_link_libraries(setpoint_safety_test PRIVATE
+        Qt${QT_VERSION_MAJOR}::Widgets
+        Qt${QT_VERSION_MAJOR}::SerialPort
+        Qt${QT_VERSION_MAJOR}::PrintSupport
+        Qt${QT_VERSION_MAJOR}::Network
+    )
+    target_include_directories(setpoint_safety_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME setpoint_safety_test COMMAND setpoint_safety_test -platform offscreen)
+    set_tests_properties(setpoint_safety_test PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM_PLUGIN_PATH=${_bode_qt_platforms}")
+
+    add_executable(hidpi_icon_test
+        tests/hidpi_icon_test.cpp
+        ${SETPOINT_TEST_SOURCES}
+    )
+    target_compile_definitions(hidpi_icon_test PRIVATE VECTOR_LINK_VERSION="${PROJECT_VERSION}")
+    target_link_libraries(hidpi_icon_test PRIVATE
+        Qt${QT_VERSION_MAJOR}::Widgets
+        Qt${QT_VERSION_MAJOR}::SerialPort
+        Qt${QT_VERSION_MAJOR}::PrintSupport
+        Qt${QT_VERSION_MAJOR}::Network
+    )
+    target_include_directories(hidpi_icon_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    foreach(_icon_scale IN ITEMS 1.0 1.25 1.5 2.0)
+        add_test(NAME hidpi_icon_${_icon_scale} COMMAND hidpi_icon_test -platform offscreen)
+        set_tests_properties(hidpi_icon_${_icon_scale} PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM_PLUGIN_PATH=${_bode_qt_platforms};QT_SCALE_FACTOR=${_icon_scale}")
     endforeach()
 endif()

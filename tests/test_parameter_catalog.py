@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.generate_parameter_catalog import write_firmware
+from scripts.generate_parameter_catalog import load_catalog, write_firmware
 
 
 class FirmwareCatalogTest(unittest.TestCase):
@@ -21,6 +21,7 @@ class FirmwareCatalogTest(unittest.TestCase):
             "MOTOR_CONTROL_IQ_REF": "0123",
             "MOTOR_CONTROL_IS_REF": "0135",
             "MOTOR_CONTROL_FW_MARGIN": "0136",
+            "MOTOR_CONTROL_FW_MAX_CURRENT": "0152",
             "FW_IQ_LIM": "013C",
             "ANALYSIS_IQ_REF_DC": "0144",
             "ANALYSIS_SPEED_INTEG": "0151",
@@ -44,6 +45,26 @@ class FirmwareCatalogTest(unittest.TestCase):
         for value in (0x0123, 0x8030):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "changed wire ID"):
                 self.generate([{"field": "MotorControl.is_ref", "id": value}])
+
+    def test_workbook_composite_encoder_calibration_fields_do_not_duplicate(self):
+        workbook = Path(__file__).resolve().parents[2] / "Vector_Link_参数表.xlsx"
+        if not workbook.exists():
+            self.skipTest("Vector_Link_参数表.xlsx not present")
+        entries = load_catalog(workbook)
+        fields = [item["field"] for item in entries]
+        self.assertIn("OnBoard_Encoder.dir", fields)
+        self.assertIn("External_Encoder.dir", fields)
+        self.assertNotIn("External_Encoder.dir / OnBoard_Encoder.dir", fields)
+        self.assertNotIn("External_Encoder.offset / OnBoard_Encoder.offset", fields)
+
+    def test_workbook_mtpa_fw_parameters_have_expected_wire_ids(self):
+        workbook = Path(__file__).resolve().parents[2] / "Vector_Link_参数表.xlsx"
+        if not workbook.exists():
+            self.skipTest("Vector_Link_参数表.xlsx not present")
+        entries = {item["field"]: item for item in load_catalog(workbook)}
+        self.assertEqual(entries["MotorControl.fw_max_current"]["id"], 0x0152)
+        self.assertEqual(entries["MotorControl.fw_margin"]["id"], 0x0136)
+        self.assertEqual(entries["MotorControl.fw_bw"]["id"], 0x0138)
 
 
 if __name__ == "__main__":

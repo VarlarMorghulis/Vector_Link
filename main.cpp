@@ -9,6 +9,7 @@ int main(int argc, char *argv[])
 
     QApplication a(argc, argv);
     QApplication::setApplicationName("Vector Link");
+    QApplication::setApplicationVersion(QStringLiteral(VECTOR_LINK_VERSION));
     QApplication::setOrganizationName("Vector Mini");
     QApplication::setWindowIcon(QIcon(":/app_white.png"));
 
