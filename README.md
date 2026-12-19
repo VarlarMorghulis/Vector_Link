@@ -1,17 +1,24 @@
 # Vector Link
 
-Vector Mini 电机调试上位机，支持 USB CDC 参数管理、实时波形、扫频分析和固件更新。
+Vector Mini 电机调试上位机。通过 USB 配置驱动器、观察实时波形、分析电流环和速度环，也可以离线体验。
 
-## AI Agent 接入
+**[下载 Windows x64 版](https://github.com/VarlarMorghulis/Vector_Link/releases/latest)** · [快速上手](docs/getting-started.md) · [源码构建](docs/build.md) · [更新日志](CHANGELOG.md)
 
-启动 Vector_Link.exe，在设置中启用「外部 AI 接入（MCP）」，将「复制 AI 安装指令」的内容粘贴给支持本机 stdio MCP 的客户端。首次测试仅检查权限和连接。对话在外部 Agent 进行，侧栏显示独占连接、权限、操作结果和回传的诊断。
+![离线演示中同步显示三相电流、速度给定与反馈、机械位置](docs/images/waveform.png)
 
-- [AI Kit 和安装步骤](mcp/INSTALL.md)
-- [面向 Agent 的使用技能](mcp/SKILL.md)
-- [操作权限与安全边界](mcp/SAFETY.md)
-- [外部 Agent 与自定义通道](docs/ai-and-math.md)
-- [客户端兼容性与验证范围](docs/agent-compatibility.md)
+## 第一次使用
 
-## 构建
+下载并运行 `Vector_Link.exe`，无需另装 Qt。
 
-使用 Qt 6.5、MinGW 和 CMake 构建 Vector_Link。启用 BUILD_TESTING 后可运行 CTest。Windows 单文件发布使用 scripts/package_single_exe.ps1，打包前先构建 Release。
+- **没有驱动器**　左上角选择「离线演示」，点击旁边的连接图标。六通道波形会自动开始，再次点击即可退出。
+- **连接 Vector Mini**　用 USB 数据线连接驱动器，选择 `Vector-COMx` 并连接。先点「读取全部参数」，核对电机、编码器和限值。
+
+## 查看环路响应
+
+在演示模式下进入「分析」，选择 Current Test 或 Speed Test，点击左下角的运行按钮。可查看 Bode 图、闭环带宽和相位裕度，也可导出 CSV。
+
+![离线电流环扫频结果，数据来自演示模型](docs/images/sweep.png)
+
+两图均为模拟数据。实机运行、辨识、校准或扫频前，请确认设备和负载允许动作。
+
+[数学通道与外部 AI](docs/ai-and-math.md) · [MCP 接入](mcp/INSTALL.md) · [操作权限](mcp/SAFETY.md) · [GPLv3](LICENSE)
