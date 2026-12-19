@@ -1,11 +1,10 @@
 """Regression coverage for workbook regeneration of firmware protocol IDs."""
 
-import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.generate_parameter_catalog import load_catalog, write_firmware
+from scripts.generate_parameter_catalog import read_snapshot, write_firmware, write_qt
 
 
 class FirmwareCatalogTest(unittest.TestCase):
@@ -32,9 +31,8 @@ class FirmwareCatalogTest(unittest.TestCase):
         before = self.generate([])
         after = self.generate([{"field": "Sweep.iq_dc (0x0144)", "id": 0x0144}])
         self.assertIn("#define VL_PARAM_ANALYSIS_IQ_REF_DC 0x0144U", after)
-        self.assertIn("#define VL_PARAM_SWEEP_IQ_DC_0X0144 0x0144U", after)
-        pattern = r"#define VL_PARAM_TABLE_COUNT (\d+)U"
-        self.assertEqual(re.search(pattern, before)[1], re.search(pattern, after)[1])
+        # A changed display name must not add aliases or move any wire ID.
+        self.assertEqual(before, after)
 
     def test_host_only_values_are_excluded(self):
         header = self.generate([{"field": "MotorControl.speed_PI_rate", "id": 0x8030}])
@@ -46,22 +44,27 @@ class FirmwareCatalogTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "changed wire ID"):
                 self.generate([{"field": "MotorControl.is_ref", "id": value}])
 
-    def test_workbook_composite_encoder_calibration_fields_do_not_duplicate(self):
-        workbook = Path(__file__).resolve().parents[2] / "Vector_Link_参数表.xlsx"
-        if not workbook.exists():
-            self.skipTest("Vector_Link_参数表.xlsx not present")
-        entries = load_catalog(workbook)
+    def test_snapshot_matches_compiled_catalog(self):
+        entries = read_snapshot()
+        self.assertEqual(len(entries), len({row["id"] for row in entries}))
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "parameter_catalog"
+            write_qt(entries, output)
+            for suffix in (".cpp", ".h"):
+                actual = output.with_suffix(suffix)
+                source = Path(__file__).resolve().parents[1] / "src/parameters" / actual.name
+                self.assertEqual(actual.read_text(encoding="utf-8"), source.read_text(encoding="utf-8"))
+
+    def test_snapshot_composite_encoder_calibration_fields_do_not_duplicate(self):
+        entries = read_snapshot()
         fields = [item["field"] for item in entries]
         self.assertIn("OnBoard_Encoder.dir", fields)
         self.assertIn("External_Encoder.dir", fields)
         self.assertNotIn("External_Encoder.dir / OnBoard_Encoder.dir", fields)
         self.assertNotIn("External_Encoder.offset / OnBoard_Encoder.offset", fields)
 
-    def test_workbook_mtpa_fw_parameters_have_expected_wire_ids(self):
-        workbook = Path(__file__).resolve().parents[2] / "Vector_Link_参数表.xlsx"
-        if not workbook.exists():
-            self.skipTest("Vector_Link_参数表.xlsx not present")
-        entries = {item["field"]: item for item in load_catalog(workbook)}
+    def test_snapshot_mtpa_fw_parameters_have_expected_wire_ids(self):
+        entries = {item["field"]: item for item in read_snapshot()}
         self.assertEqual(entries["MotorControl.fw_max_current"]["id"], 0x0152)
         self.assertEqual(entries["MotorControl.fw_margin"]["id"], 0x0136)
         self.assertEqual(entries["MotorControl.fw_bw"]["id"], 0x0138)

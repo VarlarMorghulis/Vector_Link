@@ -1,9 +1,0 @@
-<RCC>
-    <qresource prefix="/">
-        <file alias="save.png">../resources/save.png</file>
-        <file alias="cursor.png">../resources/cursor.png</file>
-        <file alias="wave_auto_scale.png">../resources/wave_auto_scale.png</file>
-        <file alias="wave_zoom_vertical.png">../resources/wave_zoom_vertical.png</file>
-        <file alias="wave_zoom_horizontal.png">../resources/wave_zoom_horizontal.png</file>
-    </qresource>
-</RCC>

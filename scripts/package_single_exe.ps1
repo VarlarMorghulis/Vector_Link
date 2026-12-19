@@ -1,55 +1,37 @@
-﻿$ErrorActionPreference = 'Stop'
-
+param([string]$BuildDir = (Join-Path $PSScriptRoot '../build/regression'))
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'deploy_runtime.ps1')
 $root = Split-Path -Parent $PSScriptRoot
-$portable = Join-Path $root 'outputs\Vector_Link_Portable'
-$releaseExe = Join-Path $root 'build\Desktop_Qt_6_5_3_MinGW_64_bit-Release\Vector_Link.exe'
-$payloadZip = Join-Path $root 'outputs\Vector_Link_payload.zip'
-$latestJson = Join-Path $root 'outputs\latest.json'
-$iconPath = Join-Path $root 'outputs\launcher_motor.ico'
+$BuildDir = (Resolve-Path -LiteralPath $BuildDir).Path
+if ((Get-LinkBuildValue $BuildDir 'CMAKE_BUILD_TYPE') -ne 'Release' -or
+    (Get-LinkBuildValue $BuildDir 'BUILD_TESTING') -ne 'ON' -or
+    (Resolve-Path -LiteralPath (Get-LinkBuildValue $BuildDir 'CMAKE_HOME_DIRECTORY')).Path -ne $root) {
+    throw 'Use a Release build with BUILD_TESTING=ON from this checkout (cmake --preset tests).'
+}
+cmake --build $BuildDir --parallel 6
+if ($LASTEXITCODE) { throw 'Release build failed.' }
+ctest --test-dir $BuildDir --no-tests=error --output-on-failure -j 3
+if ($LASTEXITCODE) { throw 'Regression tests failed.' }
+$version = Get-LinkBuildValue $BuildDir 'CMAKE_PROJECT_VERSION'
+$changes = Get-Content -LiteralPath (Join-Path $root 'CHANGELOG.md') -Raw -Encoding UTF8
+$entry = [regex]::Match($changes, '(?ms)^## ' + [regex]::Escape($version) + '\s+(.+?)(?=^## |\z)')
+if (!$entry.Success) { throw "Missing release notes for $version" }
+
+# Create the package outside outputs. Never zip a previous deployment.
+$stage = Join-Path $root ('build/package-' + [guid]::NewGuid().ToString('N'))
+$portable = Join-Path $stage 'Vector_Link_Portable'
+$releaseExe = Join-Path $BuildDir 'Vector_Link.exe'
+$payloadZip = Join-Path $stage 'Vector_Link_payload.zip'
+$latestJson = Join-Path $stage 'latest.json'
+$iconPath = Join-Path $stage 'launcher_motor.ico'
 $launcherSource = Join-Path $PSScriptRoot 'Vector_LinkLauncher.cs'
-$desktopExe = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Vector_Link.exe'
-$logoPath = Join-Path $root 'resources\launcher_motor.png'
-$qtBin = 'D:\Qt\6.5.3\mingw_64\bin'
-$qtPlatforms = 'D:\Qt\6.5.3\mingw_64\plugins\platforms'
-$qtTls = 'D:\Qt\6.5.3\mingw_64\plugins\tls'
-$mingwBin = 'D:\Qt\Tools\mingw1120_64\bin'
-
-New-Item -ItemType Directory -Force -Path $portable | Out-Null
-$releaseKit = Join-Path (Split-Path -Parent $releaseExe) 'Vector_Link_AI_Kit.zip'
-$kit = Join-Path $root 'outputs\Vector_Link_AI_Kit.zip'
-if (!(Test-Path -LiteralPath $releaseExe) -or !(Test-Path -LiteralPath $releaseKit)) {
-    throw 'Build Release with its embedded AI Kit before packaging.'
-}
-Copy-Item -LiteralPath $releaseExe -Destination (Join-Path $portable 'Vector_Link.exe') -Force
-Copy-Item -LiteralPath $releaseKit -Destination $kit -Force
-if (Test-Path -LiteralPath $qtBin) {
-    foreach ($dll in @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6SerialPort.dll', 'Qt6PrintSupport.dll', 'Qt6Network.dll')) {
-        $src = Join-Path $qtBin $dll
-        if (Test-Path -LiteralPath $src) {
-            Copy-Item -LiteralPath $src -Destination $portable -Force
-        }
-    }
-    foreach ($dll in @('libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll')) {
-        $src = Join-Path $mingwBin $dll
-        if (Test-Path -LiteralPath $src) {
-            Copy-Item -LiteralPath $src -Destination $portable -Force
-        }
-    }
-    $portablePlatforms = Join-Path $portable 'platforms'
-    New-Item -ItemType Directory -Force -Path $portablePlatforms | Out-Null
-    Copy-Item -LiteralPath (Join-Path $qtPlatforms 'qwindows.dll') -Destination $portablePlatforms -Force
-
-    $portableTls = Join-Path $portable 'tls'
-    New-Item -ItemType Directory -Force -Path $portableTls | Out-Null
-    Copy-Item -LiteralPath (Join-Path $qtTls 'qschannelbackend.dll') -Destination $portableTls -Force
-}
-
-if (!(Test-Path -LiteralPath (Join-Path $portable 'Vector_Link.exe'))) {
-    throw "Portable application is missing: $portable"
-}
-if (!(Test-Path -LiteralPath $logoPath)) {
-    throw "Launcher logo is missing: $logoPath"
-}
+$logoPath = Join-Path $root 'resources/launcher_motor.png'
+$kit = Join-Path $stage 'Vector_Link_AI_Kit.zip'
+New-Item -ItemType Directory -Path $portable -Force | Out-Null
+Copy-Item -LiteralPath $releaseExe -Destination $portable
+Copy-Item -LiteralPath (Join-Path $BuildDir 'Vector_Link_AI_Kit.zip') -Destination $kit
+Copy-LinkRuntime $BuildDir $portable
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $portable
 
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -112,20 +94,17 @@ try {
     $iconStream.Dispose()
 }
 
-if (Test-Path -LiteralPath $payloadZip) {
-    Remove-Item -LiteralPath $payloadZip -Force
-}
 [System.IO.Compression.ZipFile]::CreateFromDirectory(
     $portable,
     $payloadZip,
     [System.IO.Compression.CompressionLevel]::Optimal,
     $false)
 
-$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (!(Test-Path -LiteralPath $csc)) {
     throw "C# compiler is missing: $csc"
 }
-$launcher = Join-Path $root 'outputs\Vector_Link.exe'
+$launcher = Join-Path $stage 'Vector_Link.exe'
 $arguments = @(
     '/nologo',
     '/target:winexe',
@@ -143,14 +122,28 @@ if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $launcher)) {
 }
 
 & (Join-Path $PSScriptRoot 'test_mcp_launcher.ps1') -Executable $launcher
-Copy-Item -LiteralPath $launcher -Destination $desktopExe -Force
-$cmakeContent = Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw -Encoding UTF8
-$version = '2026.11.0'
-if ($cmakeContent -match 'project\s*\(\s*Vector_Link\s+VERSION\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)') {
-    $version = $Matches[1]
+# Read the resource from the finished launcher, not only the staging ZIP.
+$assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($launcher))
+$payload = $assembly.GetManifestResourceStream('Vector_Link_payload.zip')
+$zip = [IO.Compression.ZipArchive]::new($payload, [IO.Compression.ZipArchiveMode]::Read, $true)
+try {
+    $inner = $zip.GetEntry('Vector_Link.exe').Open()
+    try { $embeddedHash = (Get-FileHash -InputStream $inner -Algorithm SHA256).Hash }
+    finally { $inner.Dispose() }
+} finally {
+    $zip.Dispose()
+    $payload.Dispose()
 }
-$exeItem = Get-Item -LiteralPath $desktopExe
-$sha256 = (Get-FileHash -LiteralPath $desktopExe -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($embeddedHash -ne (Get-FileHash -LiteralPath $releaseExe).Hash) {
+    throw 'Packaged application does not match Release.'
+}
+$export = Join-Path $stage 'check.zip'
+$process = Start-Process -FilePath $launcher -ArgumentList ('--export-ai-kit "' + $export + '"') -WindowStyle Hidden -PassThru -Wait
+if ($process.ExitCode -ne 0 -or (Get-FileHash $export).Hash -ne (Get-FileHash $kit).Hash) {
+    throw 'Embedded AI Kit does not match Release.'
+}
+$exeItem = Get-Item -LiteralPath $launcher
+$sha256 = (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash.ToLowerInvariant()
 $manifest = [ordered]@{
     version      = $version
     tag          = "v$version"
@@ -159,15 +152,29 @@ $manifest = [ordered]@{
     download_url = "https://github.com/VarlarMorghulis/Vector_Link/releases/download/v$version/Vector_Link.exe"
     sha256       = $sha256
     size         = [int64]$exeItem.Length
-    notes        = "## Vector Link v$version`n- 统一参数、调试和串口选择器的下拉样式`n- 使用圆角列表、灰色高亮和当前选项勾选标记"
+    notes        = "## Vector Link v$version`n" + $entry.Groups[1].Value.Trim()
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 4
 [System.IO.File]::WriteAllText($latestJson, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
 
-$sums = Join-Path $root 'outputs\SHA256SUMS.txt'
-$checks = foreach ($file in @($launcher, $kit, $latestJson)) {
+$sums = Join-Path $stage 'SHA256SUMS.txt'
+$checks = foreach ($file in @($launcher, $kit, $latestJson, $payloadZip)) {
     (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + (Split-Path -Leaf $file)
 }
 [IO.File]::WriteAllLines($sums, [string[]]$checks, [Text.Encoding]::ASCII)
-Get-Item $iconPath, $payloadZip, $latestJson, $kit, $sums, $desktopExe |
-    Select-Object FullName, Length, LastWriteTime
+
+$output = Join-Path $root 'outputs'
+New-Item -ItemType Directory -Force -Path $output | Out-Null
+$previous = Join-Path $output 'Vector_Link_Portable'
+if (Test-Path -LiteralPath $previous) {
+    $item = Get-Item -LiteralPath $previous
+    if ($item.LinkType -or !$item.PSIsContainer -or $item.FullName -ne $previous) {
+        throw "Unexpected portable output path: $previous"
+    }
+    Move-Item -LiteralPath $previous -Destination (Join-Path $stage 'previous')
+}
+Move-Item -LiteralPath $portable -Destination $output
+foreach ($file in @($launcher, $kit, $payloadZip, $iconPath, $latestJson, $sums)) {
+    Move-Item -LiteralPath $file -Destination (Join-Path $output (Split-Path -Leaf $file)) -Force
+}
+Write-Host "Vector Link $version verified in $output"

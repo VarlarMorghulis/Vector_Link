@@ -21,13 +21,14 @@ def read(path):
 
 def check_catalog():
     rows = gen.load_catalog(ROOT.parent / "Vector_Link_参数表.xlsx")
+    assert rows == gen.read_snapshot(), "protocol/parameters.json is stale"
     with TemporaryDirectory() as tmp:
         catalog = Path(tmp) / "parameter_catalog"
         gen.write_qt(rows, catalog)
         gen.write_firmware(rows, Path(tmp) / "fw.h")
         for suffix in (".h", ".cpp"):
             generated = catalog.with_suffix(suffix)
-            assert read(generated) == read(ROOT / generated.name), generated.name
+            assert read(generated) == read(ROOT / "src/parameters" / generated.name), generated.name
         assert read(Path(tmp) / "fw.h") == read(COMM / "parameter_catalog.h")
     ids = [row["id"] for row in rows]
     assert len(ids) == len(set(ids))
@@ -53,7 +54,7 @@ def guide_entries(text):
 
 def check_extended(rows, manual):
     """Compare the new Qt editor bindings, guide and power-on defaults."""
-    parameters = read(ROOT / "mainwindow_parameters.cpp")
+    parameters = read(ROOT / "src/app/mainwindow_parameters.cpp")
     editors = {}
     for name, value, key in re.findall(
             r'rangedRow\("(FW [^"]+)", "[^"]*", "([\d.]+)"[^;]+;\s*\w+\.paramId = (0x[\dA-F]+);',

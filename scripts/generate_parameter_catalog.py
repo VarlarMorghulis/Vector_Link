@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 import re
-import sys
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -298,10 +299,6 @@ def load_catalog(workbook: Path):
     return entries
 
 
-def q(value: str) -> str:
-    return 'QStringLiteral("' + value.replace('\\', '\\\\').replace('"', '\\"') + '")'
-
-
 def write_qt(entries, destination: Path) -> None:
     lines = [
         "#ifndef VECTORLINK_PARAMETER_CATALOG_H",
@@ -401,13 +398,27 @@ def write_firmware(entries, destination: Path) -> None:
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+ROOT = Path(__file__).resolve().parents[1]
+SNAPSHOT = ROOT / "protocol/parameters.json"
+
+
+def read_snapshot():
+    return json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+
+
 def main() -> None:
-    root = Path(__file__).resolve().parents[1]
-    workbook = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2] / "Vector_Link_参数表.xlsx"
-    entries = load_catalog(workbook)
-    write_qt(entries, root / "parameter_catalog")
-    firmware = root.parent / "Vector_Mini_Firmware" / "Vector_Mini_ST_Firmware" / "Communication" / "parameter_catalog.h"
-    write_firmware(entries, firmware)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("workbook", nargs="?", type=Path, help="Import a workbook and update the JSON snapshot")
+    parser.add_argument("--firmware", type=Path, help="Also generate the specified firmware header")
+    args = parser.parse_args()
+    entries = load_catalog(args.workbook) if args.workbook else read_snapshot()
+    if not entries or len({row["id"] for row in entries}) != len(entries):
+        parser.error("empty catalog or duplicate parameter IDs")
+    if args.firmware:
+        write_firmware(entries, args.firmware)
+    if args.workbook:
+        SNAPSHOT.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_qt(entries, ROOT / "src/parameters/parameter_catalog")
     print(f"generated {len(entries)} unique parameters")
 
 

@@ -69,6 +69,52 @@ void transactions()
           port.sent[6] == buildWriteParamFrame(0x0129, 0, 6), "deferred zero frame order");
 }
 
+void safetyChecks()
+{
+    TestPort port;
+    DeviceSession device(port);
+    int nackId = -1;
+    bool change = false;
+    float mode = 0, fault = 0;
+    port.respond = [&](QByteArray frame) {
+        const int id = quint8(frame[8]) | (quint16(quint8(frame[9])) << 8);
+        const bool write = quint8(frame[6]) == OpParamWriteOne;
+        if (change && id == 0x4c)
+            port.receive(buildFrame(FrameTypeEvent, OpStatusEvent, QByteArray::fromHex("0004"), false, 1));
+        port.receive(param(write ? OpParamWriteOneResp : OpParamReadOneResp, quint8(frame[4]), id,
+            write ? 0 : id == 0 ? mode : fault, id == nackId ? 1 : 0));
+    };
+    check(device.confirmIdle(), "healthy connection");
+    nackId = 0;
+    check(!device.confirmIdle(), "missing mode must block arming");
+    nackId = 0x4c;
+    check(!device.confirmIdle(), "stale fault must block arming");
+    nackId = -1;
+    mode = 2;
+    check(!device.confirmIdle(), "running motor");
+    mode = 0;
+    fault = 1;
+    check(!device.confirmIdle(), "active fault");
+    fault = 0;
+    change = true;
+    check(!device.confirmIdle() && device.error() == 4, "event during arming");
+    change = false;
+    using Stop = DeviceSession::StopResult;
+    check(device.stopForDisconnect() == Stop::Confirmed, "confirmed shutdown");
+    mode = 1;
+    check(device.stopForDisconnect() == Stop::ModeUnknown, "stale stop ACK");
+    mode = 0;
+    nackId = 0x135;
+    check(device.stopForDisconnect() == Stop::ReferencesUnknown, "unconfirmed reference");
+    nackId = 0;
+    device.applyDeviceStatus(2, 0);
+    float actual = -1;
+    check(!device.writeModeCommand(0, &actual) && device.mode() == 2, "failed stop changed cached mode");
+    check(device.stopForDisconnect() == Stop::ModeUnknown, "stop NACK");
+    port.respond = [&](QByteArray) { port.close(); };
+    check(!device.confirmIdle(), "lost connection");
+}
+
 void transportLifecycle()
 {
     TestPort port;
@@ -242,6 +288,7 @@ int main(int argc, char **argv)
     formulas();
     proposals();
     transactions();
+    safetyChecks();
     transportLifecycle();
     streams();
     return 0;

@@ -407,8 +407,11 @@ public:
         requireAi(ok("vl_get_ui_state")["agent"] == "Other Agent" && !w.m_aiPanelStatus->text().contains("Mock Model"),
             "second client takes ownership without stale model");
         ok("vl_get_status");
-        requireAi(w.m_aiResultMeta->text().contains("Other Agent") && !w.m_aiResult->text().contains("测试反馈")
-            && w.m_aiDiagnostics->text().contains("测试反馈"), "handoff updates result but keeps history");
+        const auto meta = w.m_aiResultMeta->toolTip().isEmpty()
+            ? w.m_aiResultMeta->text() : w.m_aiResultMeta->toolTip();
+        requireAi(meta.endsWith("Other Agent"), "handoff identifies new agent");
+        requireAi(!w.m_aiResult->text().contains("测试反馈"), "handoff replaces previous result");
+        requireAi(w.m_aiDiagnostics->text().contains("测试反馈"), "handoff retains diagnosis");
         second.closeWriteChannel();
         requireAi(second.waitForFinished(3000), "second EOF");
         pump();
