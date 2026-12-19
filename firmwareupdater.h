@@ -12,8 +12,19 @@ class FirmwareUpdater : public QObject
     Q_OBJECT
 
 public:
+    struct FirmwareImageInfo
+    {
+        quint32 baseAddress = 0;
+        quint32 maxImageBytes = 0;
+        quint32 imageBytes = 0;
+        quint32 crc32 = 0;
+        quint32 initialSp = 0;
+        quint32 resetHandler = 0;
+    };
+
     explicit FirmwareUpdater(QSerialPort *serial, QObject *parent = nullptr);
 
+    static bool inspectHexFile(const QString &path, FirmwareImageInfo *info, QString *errorMessage = nullptr);
     bool uploadHexFile(const QString &path, QString *errorMessage = nullptr);
     void cancel();
 
@@ -34,9 +45,11 @@ private:
         QByteArray data;
         quint32 baseAddress = 0;
         quint32 crc32 = 0;
+        quint32 initialSp = 0;
+        quint32 resetHandler = 0;
     };
 
-    bool parseHexFile(const QString &path, FirmwareImage *image, QString *errorMessage) const;
+    static bool parseHexFile(const QString &path, FirmwareImage *image, QString *errorMessage);
     bool sendCommand(quint8 op,
                      const QByteArray &payload,
                      QString *errorMessage,

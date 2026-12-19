@@ -65,27 +65,6 @@ protected:
     }
 };
 
-constexpr const char *AxisMenuStyle = R"(
-    QMenu {
-        background: #ffffff;
-        color: #111827;
-        border: 1px solid #d7e0ec;
-        padding: 4px;
-    }
-    QMenu::item {
-        background: transparent;
-        color: #111827;
-        padding: 5px 24px 5px 8px;
-    }
-    QMenu::item:selected {
-        background: #eef4ff;
-        color: #111827;
-    }
-    QMenu::item:disabled {
-        color: #aeb8c6;
-    }
-)";
-
 QPixmap wavePixmap(const QString &path, const QColor &color, int logicalSize = WaveIconSize)
 {
     return WaveformUi::iconPixmap(path, color, logicalSize);
@@ -128,15 +107,15 @@ QWidget *MainWindow::createPlotPanel()
 
     m_waveRunButton = makeWaveButton(toolbar,
                                      QStringLiteral(":/wave_run.png"),
-                                     QStringLiteral("\u542f\u52a8\u6ce2\u5f62\u663e\u793a"),
+                                     QStringLiteral("\u542f\u52a8\u6ce2\u5f62"),
                                      true);
     m_waveClearButton = makeWaveButton(toolbar,
                                        QStringLiteral(":/wave_clear.png"),
-                                       QStringLiteral("\u6e05\u9664\u6240\u6709\u6ce2\u5f62"));
+                                       QStringLiteral("\u6e05\u9664\u6ce2\u5f62"));
     toolbarLayout->addWidget(m_waveRunButton);
     toolbarLayout->addWidget(m_waveClearButton);
     m_waveSaveButton = WaveformUi::makeButton(toolbar, QStringLiteral(":/save.png"),
-                                             QStringLiteral("数据保存（CSV）"));
+                                             QStringLiteral("\u5bfc\u51fa CSV"));
     m_waveSaveButton->setObjectName(QStringLiteral("waveSaveButton"));
     m_waveSaveButton->setEnabled(false);
     connect(m_waveSaveButton, &QAbstractButton::clicked, this, &MainWindow::exportWaveCsv);
@@ -145,15 +124,15 @@ QWidget *MainWindow::createPlotPanel()
 
     m_waveAutoScaleButton = makeWaveButton(toolbar,
                                            QStringLiteral(":/wave_auto_scale.png"),
-                                           QStringLiteral("\u5750\u6807\u533a\u81ea\u9002\u5e94\u8c03\u8282"),
+                                           QStringLiteral("\u81ea\u9002\u5e94\u7f29\u653e"),
                                            true);
     m_waveVerticalZoomButton = makeWaveButton(toolbar,
                                               QStringLiteral(":/wave_zoom_vertical.png"),
-                                              QStringLiteral("\u4f7f\u80fd\u7eb5\u8f74\u7f29\u653e"),
+                                              QStringLiteral("\u7eb5\u8f74\u7f29\u653e"),
                                               true);
     m_waveHorizontalZoomButton = makeWaveButton(toolbar,
                                                 QStringLiteral(":/wave_zoom_horizontal.png"),
-                                                QStringLiteral("\u4f7f\u80fd\u6a2a\u8f74\u7f29\u653e"),
+                                                QStringLiteral("\u6a2a\u8f74\u7f29\u653e"),
                                                 true);
     m_waveAutoScaleButton->setChecked(true);
     m_waveVerticalZoomButton->setChecked(true);
@@ -267,9 +246,9 @@ QWidget *MainWindow::createPlotPanel()
             }
             m_waveNextAutoScaleMs = m_waveAutoScaleElapsed.elapsed() + WaveAutoScaleIntervalMs;
             m_waveAutoScaleDue = false;
-            if (m_waveRunning) {
+            if (m_device.waveform().running()) {
                 for (AxisUi &item : m_axes) {
-                    item.plot->setLatestTime(m_waveLastTime);
+                    item.plot->setLatestTime(m_device.waveform().lastTime());
                     item.plot->followLatest(m_waveTimeSpan, false);
                     item.plot->queueReplot();
                 }
@@ -289,7 +268,7 @@ QWidget *MainWindow::createPlotPanel()
             }
             for (AxisUi &other : m_axes) {
                 if (other.plot != source) {
-                    other.plot->setLatestTime(m_waveLastTime);
+                    other.plot->setLatestTime(m_device.waveform().lastTime());
                     other.plot->setTimeRange(lower, upper, false);
                     other.plot->queueReplot();
                 }
@@ -311,7 +290,7 @@ QWidget *MainWindow::createPlotPanel()
     });
     connect(m_waveClearButton, &QAbstractButton::clicked, this, &MainWindow::clearWaveData);
     connect(m_waveChannelLimitSpin, &QSpinBox::valueChanged, this, [this](int limit) {
-        while (enabledChannelCount() > limit && !m_waveSelectionOrder.isEmpty()) {
+        while (waveSelection(0).ids.size() > limit && !m_waveSelectionOrder.isEmpty()) {
             const QString name = m_waveSelectionOrder.takeLast();
             for (AxisUi &axis : m_axes) {
                 for (QAction *action : axis.actions) {
@@ -323,9 +302,7 @@ QWidget *MainWindow::createPlotPanel()
             }
         }
         updateChannelAvailability();
-        if (m_waveRunning) {
-            reconfigureWaveStreaming();
-        }
+        reconfigureWaveStreaming();
     });
     connect(m_waveAutoScaleButton, &QAbstractButton::toggled, this, [this](bool checked) {
         m_waveAutoScale = checked;
@@ -360,10 +337,11 @@ QWidget *MainWindow::createPlotPanel()
         updateWaveIconStates();
     });
 
+    loadMathChannels();
     m_waveRenderTimer = new QTimer(panel);
     m_waveRenderTimer->setTimerType(Qt::PreciseTimer);
     m_waveRenderTimer->setInterval(20);
-    connect(m_waveRenderTimer, &QTimer::timeout, this, &MainWindow::renderPendingWaveSamples);
+    connect(m_waveRenderTimer, &QTimer::timeout, &m_device.waveform(), &WaveformStream::publishPending);
     m_waveRenderTimer->start();
     m_waveAutoScaleElapsed.start();
     m_waveNextAutoScaleMs = WaveAutoScaleIntervalMs;
@@ -372,7 +350,7 @@ QWidget *MainWindow::createPlotPanel()
     updateWaveLegends();
     updateWaveControlStates();
     updateWaveIconStates();
-    if (m_serial && m_serial->isOpen()) {
+    if (m_device.isOpen()) {
         queryWaveCapabilities();
     }
     return panel;
@@ -405,7 +383,7 @@ MainWindow::AxisUi MainWindow::createAxis(const QString &title,
 
     axis.selector = makeWaveButton(header,
                                    QStringLiteral(":/wave_select.png"),
-                                   QStringLiteral("\u9009\u62e9\u6ce2\u5f62\u53d8\u91cf"));
+                                   QStringLiteral("\u9009\u62e9\u901a\u9053"));
     headerLayout->addWidget(axis.selector, 0, Qt::AlignVCenter);
     headerLayout->addSpacing(AxisPlotWidget::PlotAreaLeftMargin - 4 - WaveButtonSize);
     axis.legendContainer = new QWidget(header);
@@ -431,14 +409,14 @@ MainWindow::AxisUi MainWindow::createAxis(const QString &title,
         action->setData(channel.name);
         axis.actions.append(action);
 
-        connect(action, &QAction::toggled, this, [this, plot = axis.plot](bool checked) {
+        connect(action, &QAction::toggled, this, [this](bool checked) {
             auto *changedAction = qobject_cast<QAction *>(sender());
             if (!changedAction) {
                 return;
             }
             const QString name = changedAction->data().toString();
             const int limit = m_waveChannelLimitSpin ? m_waveChannelLimitSpin->value() : 5;
-            if (checked && enabledChannelCount() > limit) {
+            if (checked && waveSelection(255).ids.size() > limit) {
                 const QSignalBlocker blocker(changedAction);
                 changedAction->setChecked(false);
                 return;
@@ -449,43 +427,23 @@ MainWindow::AxisUi MainWindow::createAxis(const QString &title,
                 m_waveSelectionOrder.append(name);
             }
 
-            QStringList enabled;
-            for (const AxisUi &item : m_axes) {
-                if (item.plot != plot) {
-                    continue;
-                }
-                for (QAction *action : item.actions) {
-                    if (action->isChecked()) {
-                        enabled.append(action->data().toString());
-                    }
-                }
-            }
-            plot->setEnabledChannels(enabled);
             updateChannelAvailability();
-            updateWaveLegends();
-            if (m_waveRunning) {
-                reconfigureWaveStreaming();
-            }
+            reconfigureWaveStreaming();
         });
     }
 
     connect(axis.selector, &QToolButton::clicked, this, [this, selector = axis.selector]() {
-        for (AxisUi &item : m_axes) {
+        for (int index = 0; index < m_axes.size(); ++index) {
+            auto &item = m_axes[index];
             if (item.selector != selector) {
                 continue;
             }
-            if (!item.menu) {
-                item.menu = new QMenu(selector);
-                item.menu->setStyleSheet(AxisMenuStyle);
-                for (QAction *action : item.actions) {
-                    item.menu->addAction(action);
-                }
-            }
             updateChannelAvailability();
-            item.menu->popup(selector->mapToGlobal(QPoint(0, selector->height())));
+            buildMathMenu(index);
+            item.menu->popup(selector->mapToGlobal(QPoint(0, selector->height() + 4)));
             break;
         }
-        if (m_serial && m_serial->isOpen()) {
+        if (m_device.isOpen()) {
             queryWaveCapabilities();
         }
     });
@@ -496,31 +454,12 @@ MainWindow::AxisUi MainWindow::createAxis(const QString &title,
 
 int MainWindow::enabledChannelCount() const
 {
-    int count = 0;
-    for (const AxisUi &axis : m_axes) {
-        for (QAction *action : axis.actions) {
-            if (action->isChecked()) {
-                ++count;
-            }
-        }
-    }
-    return count;
+    return m_selection.ids.size();
 }
 
 QVector<quint16> MainWindow::selectedWaveChannelIds() const
 {
-    QVector<quint16> result;
-    for (const AxisUi &axis : m_axes) {
-        for (const PlotChannel &channel : axis.channels) {
-            for (QAction *action : axis.actions) {
-                if (action->data().toString() == channel.name && action->isChecked()) {
-                    result.append(channel.channelId);
-                    break;
-                }
-            }
-        }
-    }
-    return result;
+    return m_selection.ids;
 }
 
 QString MainWindow::waveNameForChannelId(quint16 channelId) const
@@ -538,8 +477,8 @@ QString MainWindow::waveNameForChannelId(quint16 channelId) const
 void MainWindow::rebuildWaveChannelRoutes()
 {
     m_waveActiveChannelRoutes.clear();
-    m_waveActiveChannelRoutes.reserve(m_waveActiveChannelIds.size());
-    for (quint16 channelId : m_waveActiveChannelIds) {
+    m_waveActiveChannelRoutes.reserve(m_device.waveform().channelIds().size());
+    for (quint16 channelId : m_device.waveform().channelIds()) {
         WaveChannelRoute route;
         for (int axisIndex = 0; axisIndex < m_axes.size() && route.axisIndex < 0; ++axisIndex) {
             for (const PlotChannel &channel : m_axes.at(axisIndex).channels) {
@@ -556,7 +495,8 @@ void MainWindow::rebuildWaveChannelRoutes()
 
 void MainWindow::updateChannelAvailability()
 {
-    const int limit = m_waveChannelLimitSpin ? m_waveChannelLimitSpin->value() : 5;
+    if (!m_waveChannelLimitSpin) return;
+    const int limit = m_waveChannelLimitSpin->value();
     const auto channelFor = [](const AxisUi &axis, const QString &name) -> const PlotChannel * {
         for (const PlotChannel &channel : axis.channels) {
             if (channel.name == name) {
@@ -571,9 +511,9 @@ void MainWindow::updateChannelAvailability()
             const PlotChannel *channel = channelFor(axis, action->data().toString());
             bool encoderAvailable = true;
             if (channel && channel->encoderRequirement == PlotEncoderRequirement::OnBoard) {
-                encoderAvailable = (m_waveEncoderMask & 0x01U) != 0U;
+                encoderAvailable = (m_device.waveform().encoderMask() & 0x01U) != 0U;
             } else if (channel && channel->encoderRequirement == PlotEncoderRequirement::External) {
-                encoderAvailable = (m_waveEncoderMask & 0x02U) != 0U;
+                encoderAvailable = (m_device.waveform().encoderMask() & 0x02U) != 0U;
             }
             if (!encoderAvailable && action->isChecked()) {
                 const QSignalBlocker blocker(action);
@@ -583,6 +523,13 @@ void MainWindow::updateChannelAvailability()
         }
     }
 
+    // Encoder availability can change after loading saved formulas.
+    const int required = waveSelection(8).ids.size();
+    if (required > limit && !m_math.isEmpty()) {
+        QSignalBlocker guard(m_waveChannelLimitSpin);
+        m_waveChannelLimitSpin->setValue(required);
+    }
+    m_selection = waveSelection(m_waveChannelLimitSpin->value());
     const int total = enabledChannelCount();
     for (AxisUi &axis : m_axes) {
         QStringList enabled;
@@ -590,11 +537,11 @@ void MainWindow::updateChannelAvailability()
             const PlotChannel *channel = channelFor(axis, action->data().toString());
             bool encoderAvailable = true;
             if (channel && channel->encoderRequirement == PlotEncoderRequirement::OnBoard) {
-                encoderAvailable = (m_waveEncoderMask & 0x01U) != 0U;
+                encoderAvailable = (m_device.waveform().encoderMask() & 0x01U) != 0U;
             } else if (channel && channel->encoderRequirement == PlotEncoderRequirement::External) {
-                encoderAvailable = (m_waveEncoderMask & 0x02U) != 0U;
+                encoderAvailable = (m_device.waveform().encoderMask() & 0x02U) != 0U;
             }
-            action->setEnabled(encoderAvailable && (action->isChecked() || total < limit));
+            action->setEnabled(encoderAvailable && (action->isChecked() || total < m_waveChannelLimitSpin->value() || (channel && m_selection.ids.contains(channel->channelId))));
             action->setIcon(waveIcon(action->isChecked()
                                          ? QStringLiteral(":/wave_visible.png")
                                          : QStringLiteral(":/wave_hidden.png")));
@@ -602,6 +549,8 @@ void MainWindow::updateChannelAvailability()
                 enabled.append(action->data().toString());
             }
         }
+        for (const auto &channel : axis.channels)
+            if (m_selection.active.contains(channel.name)) enabled.append(channel.name);
         axis.plot->setEnabledChannels(enabled);
     }
     updateWaveLegends();
@@ -638,6 +587,7 @@ void MainWindow::updateWaveLegends()
             icon->setPixmap(wavePixmap(QStringLiteral(":/wave_legend.png"), QColor("#2d2d2d"), 14));
             icon->setFixedSize(16, 16);
             auto *text = new QLabel(channel.label, tab);
+            text->setTextFormat(Qt::PlainText);
             QFont textFont = text->font();
             textFont.setPixelSize(10);
             text->setFont(textFont);
@@ -659,14 +609,14 @@ void MainWindow::updateWaveControlStates()
         for (const AxisUi &axis : m_axes) hasData |= axis.plot->hasEnabledData();
         m_waveSaveButton->setEnabled(hasData);
     }
-    const bool connected = m_serial && m_serial->isOpen();
+    const bool connected = m_device.isOpen();
     if (m_waveRunButton) {
         const QSignalBlocker blocker(m_waveRunButton);
-        m_waveRunButton->setChecked(m_waveRunning || m_waveStartPending);
+        m_waveRunButton->setChecked(m_device.waveform().running() || m_device.waveform().startPending());
         m_waveRunButton->setEnabled(connected && enabledChannelCount() > 0);
-        m_waveRunButton->setToolTip(m_waveRunning
-                                        ? QStringLiteral("\u6682\u505c\u6ce2\u5f62\u663e\u793a")
-                                        : QStringLiteral("\u542f\u52a8\u6ce2\u5f62\u663e\u793a"));
+        m_waveRunButton->setToolTip(m_device.waveform().running()
+                                        ? QStringLiteral("\u6682\u505c\u6ce2\u5f62")
+                                        : QStringLiteral("\u542f\u52a8\u6ce2\u5f62"));
     }
 }
 
@@ -686,54 +636,29 @@ void MainWindow::updateWaveIconStates()
 
 void MainWindow::queryWaveCapabilities()
 {
-    if (!m_serial || !m_serial->isOpen() || m_firmwareUploadActive) {
+    if (!m_device.isOpen() || m_firmwareUploadActive) {
         return;
     }
-    m_waveQuerySeq = ++m_waveProtocolSeq;
-    m_serial->write(VectorLinkProtocol::buildStreamQueryFrame(m_waveQuerySeq));
+    m_device.waveform().query();
 }
 
 void MainWindow::startWaveStreaming()
 {
-    if (!m_serial || !m_serial->isOpen()) {
-        updateWaveControlStates();
-        return;
-    }
-    const QVector<quint16> ids = selectedWaveChannelIds();
-    const QByteArray frame = VectorLinkProtocol::buildStreamStartFrame(ids, ++m_waveProtocolSeq);
-    if (frame.isEmpty()) {
-        updateWaveControlStates();
-        return;
-    }
-    m_waveStartSeq = m_waveProtocolSeq;
-    m_waveStartPending = true;
-    m_waveSegmentStarted = false;
-    m_waveHaveExpectedSampleId = false;
-    m_serial->write(frame);
+    m_device.waveform().start(selectedWaveChannelIds());
     updateWaveControlStates();
 }
 
 void MainWindow::stopWaveStreaming(bool sendCommand)
 {
-    if (sendCommand && m_serial && m_serial->isOpen() && (m_waveRunning || m_waveStartPending)) {
-        m_serial->write(VectorLinkProtocol::buildStreamStopFrame(++m_waveProtocolSeq));
-    }
-    m_waveRunning = false;
-    m_waveStartPending = false;
-    m_waveElapsedOffset = m_waveLastTime;
-    m_waveSegmentStarted = false;
-    m_waveHaveExpectedSampleId = false;
-    m_pendingWaveSamples.clear();
+    m_device.waveform().stop(sendCommand);
     updateWaveControlStates();
 }
 
 void MainWindow::clearWaveData()
 {
-    m_pendingWaveSamples.clear();
-    m_waveElapsedOffset = 0.0;
-    m_waveLastTime = 0.0;
-    m_waveSegmentStarted = false;
-    m_waveHaveExpectedSampleId = false;
+    m_device.waveform().clear();
+    m_sampleAge.invalidate();
+    m_sessionStart=0;
     m_waveTimeSpan = 5.0;
     m_waveInteractionActive = false;
     m_waveAutoScaleDue = true;
@@ -749,7 +674,7 @@ void MainWindow::clearWaveData()
 
 void MainWindow::exportWaveCsv()
 {
-    renderPendingWaveSamples();
+    m_device.waveform().publishPending();
     QVector<WaveformCsv::Channel> snapshot;
     bool hasData = false;
     for (int axisIndex = 0; axisIndex < m_axes.size(); ++axisIndex) {
@@ -757,11 +682,10 @@ void MainWindow::exportWaveCsv()
         const QStringList enabled = axis.plot->enabledChannels();
         for (const PlotChannel &channel : axis.channels) {
             if (!enabled.contains(channel.name)) continue;
-            const QString unit = axisIndex == 0 ? (channel.rightAxis ? QStringLiteral("V") : QStringLiteral("A"))
-                                 : axisIndex == 1 ? QStringLiteral("Turns/s") : QStringLiteral("Turns");
+            const QString unit = waveUnit(axisIndex, channel);
             WaveformCsv::Channel column;
-            column.header = channel.label + QStringLiteral(" (") + unit + QLatin1Char(')');
-            column.samples = axis.plot->channelSnapshot(channel.name, qMax(0.0, m_waveLastTime - WaveHistorySeconds));
+            column.header = unit.isEmpty() ? channel.label : channel.label + QStringLiteral(" (") + unit + QLatin1Char(')');
+            column.samples = axis.plot->channelSnapshot(channel.name, qMax(0.0, m_device.waveform().lastTime() - WaveHistorySeconds));
             hasData |= !column.samples.isEmpty();
             snapshot.append(std::move(column));
         }
@@ -778,101 +702,32 @@ void MainWindow::exportWaveCsv()
 
 void MainWindow::reconfigureWaveStreaming()
 {
-    if (!m_waveRunning || !m_serial || !m_serial->isOpen()) {
+    if (!m_device.isOpen()) return;
+    if (!m_device.waveform().running() && !m_device.waveform().startPending()) return;
+    if (m_selection.ids.isEmpty()) {
+        stopWaveStreaming(true);
         return;
     }
-    m_waveElapsedOffset = m_waveLastTime;
-    m_waveSegmentStarted = false;
-    m_waveHaveExpectedSampleId = false;
-    startWaveStreaming();
+    if (!m_device.waveform().running())
+        m_device.waveform().start(m_selection.ids);
+    else if (m_device.waveform().startPending() || m_selection.ids != m_device.waveform().channelIds())
+        m_device.waveform().reconfigure(m_selection.ids);
+    updateWaveControlStates();
 }
 
-void MainWindow::handleStreamConfigFrame(quint8 seq, quint8 status, const QByteArray &payload)
+void MainWindow::onWaveConfiguration(bool encoderMaskChanged)
 {
-    VectorLinkProtocol::StreamConfig config;
-    if (!VectorLinkProtocol::parseStreamConfigPayload(payload, &config)) {
-        return;
-    }
-
-    const quint8 previousMask = m_waveEncoderMask;
-    m_waveEncoderMask = config.encoderMask;
-    updateChannelAvailability();
-
-    if (m_waveStartPending && seq == m_waveStartSeq) {
-        m_waveStartPending = false;
-        if (status == 0 && config.accepted && !config.channelIds.isEmpty()) {
-            if (!m_pendingWaveSamples.isEmpty()) {
-                renderPendingWaveSamples();
-            }
-            m_waveActiveChannelIds = config.channelIds;
-            rebuildWaveChannelRoutes();
-            m_waveRunning = true;
-            m_waveSegmentStarted = false;
-            m_waveHaveExpectedSampleId = false;
-        } else if (config.channelIds.isEmpty()) {
-            m_waveRunning = false;
-        } else {
-            if (!m_pendingWaveSamples.isEmpty()) {
-                renderPendingWaveSamples();
-            }
-            m_waveActiveChannelIds = config.channelIds;
-            rebuildWaveChannelRoutes();
-            m_waveRunning = true;
-        }
-    }
-
-    if (previousMask != m_waveEncoderMask && m_waveRunning) {
-        const QVector<quint16> selected = selectedWaveChannelIds();
-        if (selected != m_waveActiveChannelIds) {
-            reconfigureWaveStreaming();
-        }
+    const auto &wave = m_device.waveform();
+    if (encoderMaskChanged && wave.running() && selectedWaveChannelIds() != wave.channelIds()) {
+        reconfigureWaveStreaming();
     }
     updateWaveControlStates();
 }
 
-void MainWindow::handleStreamDataFrame(const QByteArray &payload)
+void MainWindow::renderWaveSamples(const QVector<WaveformStream::Sample> &samples)
 {
-    if (!m_waveRunning) {
-        return;
-    }
-
-    VectorLinkProtocol::StreamSample sample;
-    if (!VectorLinkProtocol::parseStreamDataPayload(payload, &sample) ||
-        sample.values.size() != m_waveActiveChannelIds.size()) {
-        return;
-    }
-
-    if (m_waveHaveExpectedSampleId && sample.sampleId != m_waveExpectedSampleId) {
-        m_waveDroppedSamples += quint16(sample.sampleId - m_waveExpectedSampleId);
-    }
-    m_waveExpectedSampleId = quint16(sample.sampleId + 1U);
-    m_waveHaveExpectedSampleId = true;
-
-    if (!m_waveSegmentStarted) {
-        m_waveSegmentTimestampBaseUs = sample.timestampUs;
-        m_waveSegmentStarted = true;
-    }
-    const quint32 deltaUs = sample.timestampUs - m_waveSegmentTimestampBaseUs;
-
-    PendingWaveSample pending;
-    pending.timeSeconds = m_waveElapsedOffset + double(deltaUs) / 1000000.0;
-    pending.temperatureC = sample.temperatureC;
-    pending.validMask = sample.validMask;
-    pending.values = std::move(sample.values);
-    m_waveLastTime = pending.timeSeconds;
-    m_pendingWaveSamples.append(std::move(pending));
-}
-
-void MainWindow::renderPendingWaveSamples()
-{
-    if (m_pendingWaveSamples.isEmpty()) {
-        return;
-    }
-    QVector<PendingWaveSample> samples;
-    samples.swap(m_pendingWaveSamples);
-
     QVector<QHash<QString, PlotSeriesBatch>> axisBatches(m_axes.size());
-    for (const PendingWaveSample &sample : samples) {
+    for (const auto &sample : samples) {
         const int valueCount = qMin(sample.values.size(), m_waveActiveChannelRoutes.size());
         for (int valueIndex = 0; valueIndex < valueCount; ++valueIndex) {
             if ((sample.validMask & (1U << valueIndex)) == 0U) {
@@ -895,12 +750,23 @@ void MainWindow::renderPendingWaveSamples()
             batch.values.append(value);
         }
     }
+    for (const auto &item : std::as_const(m_math)) {
+        if (!m_selection.active.contains(item.key)) continue;
+        const auto route = item.program.route(m_device.waveform().channelIds());
+        auto &batch = axisBatches[item.axis][item.key];
+        batch.keys.reserve(samples.size());
+        batch.values.reserve(samples.size());
+        for (const auto &sample : samples) {
+            batch.keys.append(sample.timeSeconds);
+            batch.values.append(item.program.evaluate(sample.values, sample.validMask, route));
+        }
+    }
     if (m_waveTemperatureBar) {
         m_waveTemperatureBar->setTemperature(samples.constLast().temperatureC);
         m_waveTemperatureBar->setAvailable(true);
     }
 
-    const double trimTime = qMax(0.0, m_waveLastTime - WaveHistorySeconds);
+    const double trimTime = qMax(0.0, m_device.waveform().lastTime() - WaveHistorySeconds);
     bool autoScaleCheck = false;
     if (m_waveAutoScale && !m_waveInteractionActive) {
         if (!m_waveAutoScaleElapsed.isValid()) {
@@ -921,12 +787,12 @@ void MainWindow::renderPendingWaveSamples()
     }
 
     const WaveformInteraction::Range followRange =
-        WaveformInteraction::followLatest(m_waveLastTime, m_waveTimeSpan);
+        WaveformInteraction::followLatest(m_device.waveform().lastTime(), m_waveTimeSpan);
     for (int axisIndex = 0; axisIndex < m_axes.size(); ++axisIndex) {
         AxisUi &axis = m_axes[axisIndex];
         axis.plot->trimBefore(trimTime);
-        axis.plot->setLatestTime(m_waveLastTime);
-        if (m_waveRunning && !m_waveInteractionActive) {
+        axis.plot->setLatestTime(m_device.waveform().lastTime());
+        if (m_device.waveform().running() && !m_waveInteractionActive) {
             axis.plot->setTimeRange(followRange.lower, followRange.upper, false);
             if (m_waveAutoScale) {
                 const PlotAppendResult &appendResult = appendResults.at(axisIndex);

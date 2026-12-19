@@ -15,6 +15,8 @@
 namespace {
 constexpr QSize DialogSize(340, 200);
 constexpr QSize SurfaceSize(300, 160);
+constexpr QSize ConfirmDialogSize(340, 224);
+constexpr QSize ConfirmSurfaceSize(300, 184);
 constexpr int IconCanvasSize = 16;
 constexpr int IconContentSize = 14;
 
@@ -60,18 +62,23 @@ public:
                   const QString &iconPath,
                   const QString &heading,
                   const QString &body,
-                  bool darkTheme)
+                  bool darkTheme,
+                  bool showConfirmButtons = false,
+                  const QString &okText = QStringLiteral("OK"),
+                  const QString &cancelText = QStringLiteral("Cancel"))
         : QDialog(parent)
     {
         setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
         setAttribute(Qt::WA_TranslucentBackground);
         setModal(true);
-        setFixedSize(DialogSize);
+        const QSize dialogSize = showConfirmButtons ? ConfirmDialogSize : DialogSize;
+        const QSize surfaceSize = showConfirmButtons ? ConfirmSurfaceSize : SurfaceSize;
+        setFixedSize(dialogSize);
 
         auto *surface = new QFrame(this);
         surface->setObjectName(QStringLiteral("styledMessageSurface"));
         // Match the reference panel ratio and reserve a broad transparent gutter for the shadow.
-        surface->setGeometry(20, 12, SurfaceSize.width(), SurfaceSize.height());
+        surface->setGeometry(20, 12, surfaceSize.width(), surfaceSize.height());
         surface->setStyleSheet(darkTheme
                                    ? QStringLiteral(
                                          "QFrame#styledMessageSurface {"
@@ -140,8 +147,103 @@ public:
                                      .append(QStringLiteral(
                                          "; font: 12px \"Microsoft YaHei\"; line-height: 1.35;")));
         layout->addWidget(bodyLabel, 1);
+
+        if (showConfirmButtons) {
+            layout->addSpacing(12);
+            auto *buttonRow = new QHBoxLayout;
+            buttonRow->setContentsMargins(0, 0, 0, 0);
+            buttonRow->setSpacing(12);
+            buttonRow->addStretch(1);
+
+            auto *okButton = new QPushButton(okText, surface);
+            okButton->setObjectName(QStringLiteral("styledMessageOkButton"));
+            okButton->setCursor(Qt::PointingHandCursor);
+            okButton->setFocusPolicy(Qt::NoFocus);
+            okButton->setAutoDefault(false);
+            okButton->setDefault(false);
+            okButton->setFixedSize(82, 28);
+            okButton->setStyleSheet(darkTheme
+                                        ? QStringLiteral(
+                                              "QPushButton#styledMessageOkButton {"
+                                              " background-color: #f4f4f5;"
+                                              " color: #18181b;"
+                                              " border: 1px solid #f4f4f5;"
+                                              " border-radius: 6px;"
+                                              " font: 600 12px \"Microsoft YaHei\";"
+                                              " padding: 0;"
+                                              "}"
+                                              "QPushButton#styledMessageOkButton:hover {"
+                                              " background-color: #ffffff;"
+                                              " border-color: #ffffff;"
+                                              "}"
+                                              "QPushButton#styledMessageOkButton:pressed {"
+                                              " background-color: #e4e4e7;"
+                                              "}")
+                                        : QStringLiteral(
+                                              "QPushButton#styledMessageOkButton {"
+                                              " background-color: #111827;"
+                                              " color: #ffffff;"
+                                              " border: 1px solid #111827;"
+                                              " border-radius: 6px;"
+                                              " font: 600 12px \"Microsoft YaHei\";"
+                                              " padding: 0;"
+                                              "}"
+                                              "QPushButton#styledMessageOkButton:hover {"
+                                              " background-color: #1f2937;"
+                                              "}"));
+            connect(okButton, &QPushButton::clicked, this, &QDialog::accept);
+
+            auto *cancelButton = new QPushButton(cancelText, surface);
+            cancelButton->setObjectName(QStringLiteral("styledMessageCancelButton"));
+            cancelButton->setCursor(Qt::PointingHandCursor);
+            cancelButton->setFocusPolicy(Qt::NoFocus);
+            cancelButton->setAutoDefault(false);
+            cancelButton->setDefault(false);
+            cancelButton->setFixedSize(82, 28);
+            cancelButton->setStyleSheet(darkTheme
+                                            ? QStringLiteral(
+                                                  "QPushButton#styledMessageCancelButton {"
+                                                  " background-color: rgba(255, 255, 255, 18);"
+                                                  " color: #f4f4f5;"
+                                                  " border: 1px solid rgba(255, 255, 255, 70);"
+                                                  " border-radius: 6px;"
+                                                  " font: 12px \"Microsoft YaHei\";"
+                                                  " padding: 0;"
+                                                  "}"
+                                                  "QPushButton#styledMessageCancelButton:hover {"
+                                                  " background-color: rgba(255, 255, 255, 34);"
+                                                  "}"
+                                                  "QPushButton#styledMessageCancelButton:pressed {"
+                                                  " background-color: rgba(255, 255, 255, 12);"
+                                                  "}")
+                                            : QStringLiteral(
+                                                  "QPushButton#styledMessageCancelButton {"
+                                                  " background-color: #ffffff;"
+                                                  " color: #111827;"
+                                                  " border: 1px solid #cbd5e1;"
+                                                  " border-radius: 6px;"
+                                                  " font: 12px \"Microsoft YaHei\";"
+                                                  " padding: 0;"
+                                                  "}"
+                                                  "QPushButton#styledMessageCancelButton:hover {"
+                                                  " background-color: #f8fafc;"
+                                                  "}"));
+            connect(cancelButton, &QPushButton::clicked, this, &QDialog::reject);
+
+            buttonRow->addWidget(okButton);
+            buttonRow->addWidget(cancelButton);
+            buttonRow->addStretch(1);
+            layout->addLayout(buttonRow);
+        }
     }
 };
+}
+
+QDialog *StyledMessageDialog::createNotice(QWidget *parent, const QString &title, const QString &description)
+{
+    auto *dialog = new DialogSurface(parent, QStringLiteral(":/dialog_warning_grey.png"), title, description, true);
+    dialog->setModal(false);
+    return dialog;
 }
 
 void StyledMessageDialog::warning(QWidget *parent, const QString &type, const QString &description)
@@ -157,6 +259,23 @@ void StyledMessageDialog::information(QWidget *parent, const QString &type, cons
 void StyledMessageDialog::detail(QWidget *parent, const QString &parameter, const QString &description)
 {
     show(parent, Kind::Detail, parameter, description);
+}
+
+bool StyledMessageDialog::confirm(QWidget *parent,
+                                  const QString &type,
+                                  const QString &description,
+                                  const QString &okText,
+                                  const QString &cancelText)
+{
+    DialogSurface dialog(parent,
+                         QStringLiteral(":/dialog_warning_grey.png"),
+                         QStringLiteral("\u8b66\u544a\uff1a") + type,
+                         description,
+                         true,
+                         true,
+                         okText,
+                         cancelText);
+    return dialog.exec() == QDialog::Accepted;
 }
 
 void StyledMessageDialog::show(QWidget *parent, Kind kind, const QString &title, const QString &description)

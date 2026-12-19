@@ -21,6 +21,9 @@ struct Descriptor
     bool hasRange;
     int decimals;
     bool editable;
+    int canId; // Even base ID, -1 if CAN is unavailable
+    const char *uartId;
+    quint16 outputLimitId = 0; // For references with a dynamic symmetric range
 };
 
 constexpr quint16 Mode = 0x0000;
@@ -83,14 +86,19 @@ constexpr quint16 MotorControlPosKp = 0x0131;
 constexpr quint16 MotorControlPosKd = 0x0132;
 constexpr quint16 MotorControlPosAcc = 0x0133;
 constexpr quint16 MotorControlPosDec = 0x0134;
+constexpr quint16 SweepModeCurrentIdSweepModeCurrent = 0x803D;
+constexpr quint16 SweepIdDc0X0153 = 0x0153;
+constexpr quint16 SweepIdAmp0X0154 = 0x0154;
 constexpr quint16 SweepIqDc0X0144 = 0x0144;
 constexpr quint16 SweepIqAmp0X0145 = 0x0145;
-constexpr quint16 Param3DB = 0x803C;
 constexpr quint16 SweepCurFStart0X0148 = 0x0148;
 constexpr quint16 SweepCurFEnd0X0149 = 0x0149;
 constexpr quint16 SweepCurPoints0X014A = 0x014A;
 constexpr quint16 SweepCurSettle0X014B = 0x014B;
 constexpr quint16 SweepCurInteg0X014C = 0x014C;
+constexpr quint16 CurrentFc = 0x803C;
+constexpr quint16 CurrentLoopBandwidth = 0x8041;
+constexpr quint16 CurrentPm = 0x803E;
 constexpr quint16 SweepSpdDc0X0146 = 0x0146;
 constexpr quint16 SweepSpdAmp0X0147 = 0x0147;
 constexpr quint16 SweepSpdFStart0X014D = 0x014D;
@@ -98,6 +106,9 @@ constexpr quint16 SweepSpdFEnd0X014E = 0x014E;
 constexpr quint16 SweepSpdPoints0X014F = 0x014F;
 constexpr quint16 SweepSpdSettle0X0150 = 0x0150;
 constexpr quint16 SweepSpdInteg0X0151 = 0x0151;
+constexpr quint16 SpeedFc = 0x8040;
+constexpr quint16 SpeedLoopBandwidth = 0x8042;
+constexpr quint16 SpeedPm = 0x803F;
 
 const QVector<Descriptor> &all();
 

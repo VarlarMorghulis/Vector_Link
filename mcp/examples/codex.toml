@@ -1,0 +1,3 @@
+[mcp_servers.vector-link]
+command = "D:/Apps/Vector_Link.exe"
+args = ["--mcp"]

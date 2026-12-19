@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "appupdater.h"
 #include "firmwareupdater.h"
+#include "onboardingoverlay.h"
 #include "styledmessagedialog.h"
 #include "uiiconutils.h"
 
@@ -13,6 +14,7 @@
 #include <QFrame>
 #include <QEvent>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -25,10 +27,10 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScreen>
+#include <QScrollArea>
 #include <QSerialPort>
 #include <QShowEvent>
 #include <QStyle>
-#include <QToolTip>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -37,6 +39,7 @@
 namespace {
 constexpr int DefaultWindowWidth = 960;
 constexpr int DefaultWindowHeight = 720;
+constexpr int OnboardingTourVersion = 1;
 
 QIcon makeFittedStatusIcon(const QString &resourcePath, int targetContentHeight, const QSize &canvasSize)
 {
@@ -93,74 +96,61 @@ public:
     void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State) override
     {
         painter->save();
-        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setRenderHint(QPainter::Antialiasing, true);
         const qreal side = qMin(rect.width(), rect.height());
-        painter->translate(rect.x() + (rect.width() - side) / 2,
-                           rect.y() + (rect.height() - side) / 2);
+        painter->translate(rect.x() + (rect.width() - side) * 0.5,
+                           rect.y() + (rect.height() - side) * 0.5);
         painter->scale(side / 16.0, side / 16.0);
-        const QColor ink = mode == QIcon::Disabled ? QColor("#94a3b8") : QColor("#111827");
-        painter->setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QColor ink = mode == QIcon::Disabled
+                               ? QColor(QStringLiteral("#94a3b8"))
+                               : (mode == QIcon::Active ? QColor(QStringLiteral("#111827"))
+                                                        : QColor(QStringLiteral("#374151")));
+        painter->setPen(QPen(ink, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter->setBrush(Qt::NoBrush);
 
-        QPainterPath path;
         switch (m_action) {
-        case ParamAction::Restore:
-            path.moveTo(5, 14);
-            path.lineTo(2.5, 14);
-            path.quadTo(1.5, 14, 1.5, 13);
-            path.lineTo(1.5, 3);
-            path.quadTo(1.5, 2, 2.5, 2);
-            path.lineTo(13, 2);
-            path.quadTo(14, 2, 14, 3);
-            path.lineTo(14, 6);
-            path.moveTo(5, 5);
-            path.lineTo(10, 5);
-            path.moveTo(13.5, 9);
-            path.cubicTo(7, 7.5, 6, 14.5, 11, 14.5);
-            path.quadTo(12.5, 14.5, 13.5, 13.5);
-            path.moveTo(12, 7.5);
-            path.lineTo(14, 9);
-            path.lineTo(12, 10.5);
+        case ParamAction::Restore: {
+            // Counterclockwise reset arc (universal restore-defaults glyph).
+            painter->drawArc(QRectF(2.8, 2.8, 10.4, 10.4), 147 * 16, -295 * 16);
+            QPainterPath head;
+            head.moveTo(3.64, 2.45);
+            head.lineTo(3.64, 5.17);
+            head.lineTo(6.36, 5.17);
+            painter->drawPath(head);
+            break;
+        }
+        case ParamAction::DownloadAll: {
+            // Symmetric 2D batch-parameter list + downward arrow (write & save all).
+            QPainterPath path;
+            path.moveTo(2.0, 4.2);
+            path.lineTo(7.4, 4.2);
+            path.moveTo(2.0, 8.0);
+            path.lineTo(7.4, 8.0);
+            path.moveTo(2.0, 11.8);
+            path.lineTo(7.4, 11.8);
+            path.moveTo(11.6, 3.0);
+            path.lineTo(11.6, 12.8);
+            path.moveTo(9.2, 10.3);
+            path.lineTo(11.6, 12.8);
+            path.lineTo(14.0, 10.3);
             painter->drawPath(path);
             break;
-        case ParamAction::DownloadAll:
-            path.moveTo(2, 4.5);
-            path.lineTo(8, 1.5);
-            path.lineTo(14, 4.5);
-            path.lineTo(8, 7.5);
-            path.closeSubpath();
-            path.moveTo(2, 8);
-            path.lineTo(7, 10.5);
-            path.moveTo(2, 11.5);
-            path.lineTo(7, 14);
-            path.moveTo(12, 8.5);
-            path.lineTo(12, 14.5);
-            path.moveTo(9.5, 12);
-            path.lineTo(12, 14.5);
-            path.lineTo(14.5, 12);
-            painter->drawPath(path);
-            break;
+        }
         case ParamAction::UploadAll: {
-            path.moveTo(1.5, 5);
-            path.lineTo(3.5, 1.5);
-            path.lineTo(12.5, 1.5);
-            path.lineTo(14.5, 5);
-            path.closeSubpath();
+            // Symmetric 2D batch-parameter list + upward arrow (read all from device).
+            QPainterPath path;
+            path.moveTo(2.0, 4.2);
+            path.lineTo(7.4, 4.2);
+            path.moveTo(2.0, 8.0);
+            path.lineTo(7.4, 8.0);
+            path.moveTo(2.0, 11.8);
+            path.lineTo(7.4, 11.8);
+            path.moveTo(11.6, 13.0);
+            path.lineTo(11.6, 3.2);
+            path.moveTo(9.2, 5.7);
+            path.lineTo(11.6, 3.2);
+            path.lineTo(14.0, 5.7);
             painter->drawPath(path);
-            QPainterPath box;
-            box.addRoundedRect(QRectF(1.5, 5, 13, 9.5), 0.8, 0.8);
-            QPainterPath arrow;
-            arrow.moveTo(8, 7);
-            arrow.lineTo(12, 11);
-            arrow.lineTo(9.5, 11);
-            arrow.lineTo(9.5, 14);
-            arrow.lineTo(6.5, 14);
-            arrow.lineTo(6.5, 11);
-            arrow.lineTo(4, 11);
-            arrow.closeSubpath();
-            painter->setPen(Qt::NoPen);
-            // Subtract the arrow so its interior also keeps the parent's background.
-            painter->fillPath(box.subtracted(arrow), ink);
             break;
         }
         }
@@ -177,6 +167,18 @@ public:
     using QAbstractButton::QAbstractButton;
 
 protected:
+    void enterEvent(QEnterEvent *event) override
+    {
+        QAbstractButton::enterEvent(event);
+        update();
+    }
+
+    void leaveEvent(QEvent *event) override
+    {
+        QAbstractButton::leaveEvent(event);
+        update();
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
@@ -186,7 +188,10 @@ protected:
                              (height() - drawSize.height()) / 2,
                              drawSize.width(),
                              drawSize.height());
-        icon().paint(&painter, iconRect, Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled);
+        const QIcon::Mode mode = !isEnabled()
+                                     ? QIcon::Disabled
+                                     : (underMouse() || isDown() ? QIcon::Active : QIcon::Normal);
+        icon().paint(&painter, iconRect, Qt::AlignCenter, mode);
     }
 };
 
@@ -210,15 +215,15 @@ QWidget *MainWindow::createParameterActionPanel()
         button->setFocusPolicy(Qt::NoFocus);
         button->setFixedSize(24, 24);
         button->setIcon(icon);
-        button->setIconSize(QSize(16, 16));
+        button->setIconSize(QSize(18, 18));
         button->setToolTip(tooltip);
         return button;
     };
 
     m_paramDefaultButton = makeActionButton(QIcon(new ParamActionIconEngine(ParamAction::Restore)),
-                                            QStringLiteral("\u6062\u590d\u4e0a\u4f4d\u673a\u9ed8\u8ba4\u53c2\u6570"));
+                                            QStringLiteral("\u6062\u590d\u9ed8\u8ba4\u53c2\u6570"));
     m_paramDownloadAllButton = makeActionButton(QIcon(new ParamActionIconEngine(ParamAction::DownloadAll)),
-                                                QStringLiteral("\u66f4\u65b0\u5168\u90e8\u53c2\u6570\u5e76\u4fdd\u5b58"));
+                                                QStringLiteral("\u4fdd\u5b58\u5168\u90e8\u53c2\u6570"));
     m_paramUploadAllButton = makeActionButton(QIcon(new ParamActionIconEngine(ParamAction::UploadAll)),
                                               QStringLiteral("\u8bfb\u53d6\u5168\u90e8\u53c2\u6570"));
 
@@ -233,8 +238,14 @@ QWidget *MainWindow::createParameterActionPanel()
 }
 
 MainWindow::MainWindow(QWidget *parent)
+    : MainWindow(parent,nullptr)
+{
+}
+
+MainWindow::MainWindow(QWidget *parent,QIODevice *transport)
     : QMainWindow(parent)
     , m_serial(new QSerialPort(this))
+    , m_device(transport ? *transport : static_cast<QIODevice &>(*m_serial))
     , m_portScanTimer(new QTimer(this))
     , m_appUpdater(new AppUpdater(this))
 {
@@ -264,11 +275,13 @@ MainWindow::MainWindow(QWidget *parent)
     topReserveLayout->setContentsMargins(0, 0, 124, 0);
     topReserveLayout->setSpacing(0);
     auto *portHint = new QLabel(QStringLiteral("\u9009\u62e9\u7aef\u53e3"));
+    m_portHintLabel = portHint;
     portHint->setObjectName("portHint");
     portHint->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     portHint->setFixedWidth(68);
     topReserveLayout->addWidget(portHint, 0, Qt::AlignVCenter);
-    topReserveLayout->addWidget(createSerialPanel(), 0, Qt::AlignLeft | Qt::AlignVCenter);
+    m_serialPanel = createSerialPanel();
+    topReserveLayout->addWidget(m_serialPanel, 0, Qt::AlignLeft | Qt::AlignVCenter);
     topReserveLayout->addStretch(1);
     m_topStatusPanel = createTopStatusPanel();
     topReserveLayout->addWidget(m_topStatusPanel, 0, Qt::AlignCenter);
@@ -317,7 +330,16 @@ MainWindow::MainWindow(QWidget *parent)
     m_parameterPanel->hide();
     m_analysisPanel->hide();
     m_settingsPanel->hide();
-    contentLayout->addWidget(workArea, 1);
+    m_workScroll = new QScrollArea(content);
+    m_workScroll->setFrameShape(QFrame::NoFrame);
+    m_workScroll->setWidgetResizable(true);
+    m_workScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_workScroll->setWidget(workArea);
+    contentLayout->addWidget(m_workScroll,1);
+    m_aiDock = new QWidget(content);
+    m_aiDock->hide();
+    contentLayout->addWidget(m_aiDock);
+    setAiEnabled(m_aiEnabled);
     root->addWidget(content, 1);
 
     setCentralWidget(central);
@@ -351,14 +373,25 @@ MainWindow::MainWindow(QWidget *parent)
                                          QColor(QStringLiteral("#00C853")));
 
     connect(m_serial, &QSerialPort::errorOccurred, this, &MainWindow::handleSerialError);
-    connect(m_serial, &QSerialPort::readyRead, this, &MainWindow::handleSerialReadyRead);
-    m_firmwareUpdater = new FirmwareUpdater(m_serial, this);
-    connect(m_firmwareUpdater, &FirmwareUpdater::progressChanged, this, [this](int percent, const QString &status) {
-        if (m_firmwareUploadProgress) {
-            m_firmwareUploadProgress->setValue(percent);
-            m_firmwareUploadProgress->setFormat(status);
+    connect(&m_device, &DeviceSession::statusUpdated, this, &MainWindow::onDeviceStatus);
+    connect(&m_device, &DeviceSession::sweepConfigured, this, &MainWindow::onSweepConfigured);
+    connect(&m_device, &DeviceSession::sweepPointReceived, this, &MainWindow::onSweepPointReceived);
+    connect(&m_device, &DeviceSession::sweepFinished, this, &MainWindow::onSweepFinished);
+    auto &wave = m_device.waveform();
+    connect(&wave, &WaveformStream::encoderMaskReceived, this, &MainWindow::updateChannelAvailability);
+    connect(&wave, &WaveformStream::channelsChanged, this, &MainWindow::rebuildWaveChannelRoutes);
+    connect(&wave, &WaveformStream::configurationReceived, this, &MainWindow::onWaveConfiguration);
+    connect(&wave, &WaveformStream::batchReady, this, &MainWindow::renderWaveSamples);
+    connect(&wave, &WaveformStream::batchReady, this, [this](const QVector<WaveformStream::Sample> &batch) {
+        if (batch.isEmpty()) return;
+        if (m_sampleSession != m_device.generation()) {
+            m_sessionStart=batch.first().timeSeconds;
+            m_sampleSession=m_device.generation();
         }
+        m_sampleAge.restart();
     });
+    m_firmwareUpdater = new FirmwareUpdater(m_serial, this);
+    connect(m_firmwareUpdater, &FirmwareUpdater::progressChanged, this, &MainWindow::onFirmwareProgressChanged);
     connect(m_appUpdater, &AppUpdater::stateChanged, this, [this](AppUpdater::State) {
         refreshVersionUpdateUi();
     });
@@ -372,7 +405,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_portScanTimer->start(1000);
     m_statusPollTimer = new QTimer(this);
     m_statusPollTimer->setInterval(500);
-    connect(m_statusPollTimer, &QTimer::timeout, this, &MainWindow::readDeviceStatus);
+    connect(m_statusPollTimer, &QTimer::timeout, &m_device, &DeviceSession::readDeviceStatus);
     refreshPorts();
     updateSerialState(false);
     updateChannelAvailability();
@@ -408,15 +441,14 @@ void MainWindow::positionParameterActionPanel()
     }
 
     const QPoint reserveTopLeft = m_topReserve->mapTo(host, QPoint(0, 0));
-    int targetRight = host->width() - 12;
-    if (m_workArea && m_workArea->width() > 0) {
-        targetRight = m_workArea->mapTo(host, QPoint(m_workArea->width() - 12, 0)).x();
-    }
-
+    const int targetRight = host->width() - 12;
     const int x = qMax(0, targetRight - m_paramActionPanel->width());
     const int y = qMax(0, reserveTopLeft.y() + (m_topReserve->height() - m_paramActionPanel->height()) / 2);
     m_paramActionPanel->move(x, y);
     m_paramActionPanel->raise();
+    if (m_onboardingOverlay && m_onboardingOverlay->isVisible()) {
+        m_onboardingOverlay->raise();
+    }
 }
 
 void MainWindow::resizeEvent(QResizeEvent *event)
@@ -443,6 +475,217 @@ void MainWindow::showEvent(QShowEvent *event)
             }
         });
     }
+    if (!m_initialOnboardingScheduled) {
+        m_initialOnboardingScheduled = true;
+        const bool disabledByEnv = qEnvironmentVariableIsSet("VECTOR_LINK_DISABLE_ONBOARDING");
+        const bool offscreenPlatform =
+            QGuiApplication::platformName().compare(QStringLiteral("offscreen"), Qt::CaseInsensitive) == 0;
+        if (!disabledByEnv && !offscreenPlatform && m_completedOnboardingVersion < OnboardingTourVersion) {
+            bool ok = false;
+            int delayMs = qEnvironmentVariableIntValue("VECTOR_LINK_ONBOARDING_DELAY_MS", &ok);
+            if (!ok || delayMs < 0) {
+                delayMs = 350;
+            }
+            QTimer::singleShot(delayMs, this, [this]() {
+                if (isVisible() && m_completedOnboardingVersion < OnboardingTourVersion) {
+                    startOnboardingTour(false);
+                }
+            });
+        }
+    }
+}
+
+void MainWindow::startOnboardingTour(bool manualTrigger)
+{
+    if (m_onboardingOverlay && m_onboardingOverlay->isTourActive()) {
+        return;
+    }
+
+    if (m_firmwareUploadActive || m_sweepRunning || m_device.mode() != 0) {
+        if (manualTrigger) {
+            StyledMessageDialog::information(
+                this,
+                QStringLiteral("\u6682\u65f6\u65e0\u6cd5\u5f00\u542f\u5f15\u5bfc"),
+                QStringLiteral("\u68c0\u6d4b\u5230\u7535\u673a\u6b63\u5728\u8fd0\u884c\u3001\u626b\u9891\u6216\u56fa\u4ef6\u4e0a\u4f20\u4e2d\uff0c\u8bf7\u5148\u505c\u6b62\u5f53\u524d\u64cd\u4f5c\u540e\u518d\u67e5\u770b\u65b0\u624b\u5f15\u5bfc\u3002"));
+        }
+        return;
+    }
+
+    QWidget *overlayParent = centralWidget();
+    if (!overlayParent) {
+        return;
+    }
+
+    if (!m_onboardingOverlay) {
+        m_onboardingOverlay = new OnboardingOverlay(overlayParent);
+        connect(m_onboardingOverlay, &OnboardingOverlay::finished, this, [this](bool) {
+            if (m_completedOnboardingVersion < OnboardingTourVersion) {
+                m_completedOnboardingVersion = OnboardingTourVersion;
+                saveAppSettings();
+            }
+            selectNavigationMode(m_onboardingReturnMode);
+        });
+    }
+
+    m_onboardingReturnMode = m_currentModeIndex;
+
+    auto widgetRect = [](QWidget *target, QWidget *overlay) -> QRect {
+        if (!target || !overlay || !target->isVisible()) {
+            return QRect();
+        }
+        const QPoint topLeft = overlay->mapFromGlobal(target->mapToGlobal(QPoint(0, 0)));
+        return QRect(topLeft, target->size());
+    };
+
+    QVector<OnboardingOverlay::Step> steps;
+    steps.reserve(9);
+
+    // 0. Welcome
+    {
+        OnboardingOverlay::Step step;
+        step.badge = QStringLiteral("\u5feb\u901f\u4e0a\u624b");
+        step.title = QStringLiteral("\u6b22\u8fce\u4f7f\u7528 Vector Link");
+        step.description = QStringLiteral("\u53ea\u9700\u534a\u5206\u949f\uff0c\u5feb\u901f\u4e86\u89e3\u8fde\u63a5\u3001\u56fa\u4ef6\u3001\u8c03\u53c2\u3001\u8c03\u8bd5\u4e0e\u626b\u9891\u4e94\u5927\u6838\u5fc3\u533a\u57df\u3002");
+        step.nextButtonText = QStringLiteral("\u5f00\u59cb\u5f15\u5bfc");
+        step.placement = OnboardingOverlay::Placement::Center;
+        step.onBeforeShow = [this]() { selectNavigationMode(0); };
+        steps.append(step);
+    }
+
+    // 1. Serial port & connect
+    {
+        OnboardingOverlay::Step step;
+        step.badge = QStringLiteral("1 / 8");
+        step.title = QStringLiteral("\u8fde\u63a5\u8bbe\u5907");
+        step.description = QStringLiteral("USB \u63a5\u5165\u540e\u81ea\u52a8\u8bc6\u522b\u7aef\u53e3\uff0c\u70b9\u51fb\u53f3\u4fa7\u56fe\u6807\u8fde\u63a5\uff0c\u53d8\u7eff\u5373\u5c31\u7eea\u3002");
+        step.placement = OnboardingOverlay::Placement::Bottom;
+        step.spotlightPadding = 5;
+        step.onBeforeShow = [this]() { selectNavigationMode(0); };
+        step.targetRect = [this, widgetRect](QWidget *overlay) {
+            QRect r = widgetRect(m_serialPanel, overlay);
+            const QRect hint = widgetRect(m_portHintLabel, overlay);
+            if (hint.isValid()) {
+                r = r.isValid() ? r.united(hint) : hint;
+            }
+            return r;
+        };
+        steps.append(step);
+    }
+
+    // 2. Top status & fault bar
+    {
+        OnboardingOverlay::Step step;
+        step.badge = QStringLiteral("2 / 8");
+        step.title = QStringLiteral("\u6a21\u5f0f\u4e0e\u6545\u969c\u76d1\u63a7");
+        step.description = QStringLiteral("\u5b9e\u65f6\u663e\u793a\u8fd0\u884c\u6a21\u5f0f\u4e0e\u6545\u969c\u7801\uff1b\u89e6\u53d1\u4fdd\u62a4\u65f6\u70b9\u51fb\u53f3\u4fa7\u56fe\u6807\u6e05\u9664\u3002");
+        step.placement = OnboardingOverlay::Placement::Bottom;
+        step.spotlightPadding = 4;
+        step.onBeforeShow = [this]() { selectNavigationMode(0); };
+        step.targetRect = [this, widgetRect](QWidget *overlay) {
+            return widgetRect(m_topStatusPanel, overlay);
+        };
+        steps.append(step);
+    }
+
+    // 3. Firmware update page
+    {
+        OnboardingOverlay::Step step;
+        step.badge = QStringLiteral("3 / 8");
+        step.title = QStringLiteral("\u56fa\u4ef6\u66f4\u65b0");
+        step.description = QStringLiteral("\u70b9 Download Latest \u52a0\u8f7d\u5185\u7f6e\u56fa\u4ef6\uff0c\u9009\u4e2d\u540e\u70b9\u5e95\u90e8\u4e0b\u8f7d\u56fe\u6807\u5373\u53ef\u5237\u673a\u3002");
+        step.placement = OnboardingOverlay::Placement::InsideBottom;
+        step.spotlightPadding = 4;
+        step.onBeforeShow = [this]() { selectNavigationMode(0); };
+        step.targetRect = [this, widgetRect](QWidget *overlay) {
+            return widgetRect(m_firmwarePanel, overlay);
+        };
+        steps.append(step);
+    }
+
+    // 4. Parameter config & top-right global actions
+    {
+        OnboardingOverlay::Step step;
+        step.badge = QStringLiteral("4 / 8");
+        step.title = QStringLiteral("\u53c2\u6570\u914d\u7f6e\u4e0e\u4fdd\u5b58");
+        step.description = QStringLiteral("\u6309\u5206\u7ec4\u8c03\u53c2\uff0c\u70b9 ? \u53ef\u67e5\u8bf4\u660e\uff1b\u6539\u5b8c\u70b9\u53f3\u4e0a\u89d2\u300c\u66f4\u65b0\u5168\u90e8\u5e76\u4fdd\u5b58\u300d\u5199\u5165 Flash\u3002");
+        step.placement = OnboardingOverlay::Placement::Bottom;
+        step.spotlightPadding = 5;
+        step.onBeforeShow = [this]() { selectNavigationMode(1); };
+        step.targetRect = [this, widgetRect](QWidget *overlay) {
+            return widgetRect(m_paramActionPanel, overlay);
+        };
+        steps.append(step);
+    }
+
+    // 5. Debug control card
+    {
+        OnboardingOverlay::Step step;
+        step.badge = QStringLiteral("5 / 8");
+        step.title = QStringLiteral("\u8fa8\u8bc6\u3001\u6821\u51c6\u4e0e\u63a7\u5236");
+        step.description = QStringLiteral("\u5207\u6362\u9876\u90e8\u6807\u7b7e\u6267\u884c\u8fa8\u8bc6\u3001\u6821\u51c6\u6216\u95ed\u73af\u8fd0\u884c\uff0c\u652f\u6301\u6ed1\u5757\u5b9e\u65f6\u8c03\u53c2\u3002");
+        step.placement = OnboardingOverlay::Placement::Right;
+        step.spotlightPadding = 4;
+        step.onBeforeShow = [this]() { selectNavigationMode(2); };
+        step.targetRect = [this, widgetRect](QWidget *overlay) {
+            return widgetRect(m_leftPanel, overlay);
+        };
+        steps.append(step);
+    }
+
+    // 6. Real-time waveform scope
+    {
+        OnboardingOverlay::Step step;
+        step.badge = QStringLiteral("6 / 8");
+        step.title = QStringLiteral("1 kHz \u5b9e\u65f6\u6ce2\u5f62");
+        step.description = QStringLiteral("\u652f\u6301 8 \u901a\u9053\u540c\u6b65\u91c7\u96c6\u3001\u677f\u6e29\u76d1\u63a7\u3001\u7f29\u653e\u6e38\u6807\u4e0e CSV \u5bfc\u51fa\u3002");
+        step.placement = OnboardingOverlay::Placement::Left;
+        step.spotlightPadding = 4;
+        step.onBeforeShow = [this]() { selectNavigationMode(2); };
+        step.targetRect = [this, widgetRect](QWidget *overlay) {
+            return widgetRect(m_plotPanel, overlay);
+        };
+        steps.append(step);
+    }
+
+    // 7. Closed-loop sweep & Bode plot
+    {
+        OnboardingOverlay::Step step;
+        step.badge = QStringLiteral("7 / 8");
+        step.title = QStringLiteral("\u95ed\u73af\u626b\u9891\u5206\u6790");
+        step.description = QStringLiteral("\u652f\u6301\u7535\u6d41\u73af\u4e0e\u901f\u5ea6\u73af\u626b\u9891\uff0c\u81ea\u52a8\u7ed8\u5236\u4f2f\u5fb7\u56fe\u5e76\u7ed9\u51fa\u5e26\u5bbd\u4e0e\u76f8\u4f4d\u88d5\u5ea6\u3002");
+        step.placement = OnboardingOverlay::Placement::Left;
+        step.spotlightPadding = 4;
+        step.onBeforeShow = [this]() { selectNavigationMode(3); };
+        step.targetRect = [this, widgetRect](QWidget *overlay) {
+            return widgetRect(m_bodePlot ? static_cast<QWidget *>(m_bodePlot) : m_analysisPanel, overlay);
+        };
+        steps.append(step);
+    }
+
+    // 8. Settings & replay entry
+    {
+        OnboardingOverlay::Step step;
+        step.badge = QStringLiteral("8 / 8");
+        step.title = QStringLiteral("\u8bbe\u5b9a\u4e0e\u7248\u672c\u66f4\u65b0");
+        step.description = QStringLiteral("\u53ef\u914d\u7f6e\u53c2\u6570\u8bb0\u5fc6\u3001CSV \u8def\u5f84\u4e0e\u5728\u7ebf\u66f4\u65b0\uff1b\u968f\u65f6\u53ef\u70b9\u4e0b\u65b9\u300c\u65b0\u624b\u5f15\u5bfc\u300d\u91cd\u770b\u3002");
+        step.placement = OnboardingOverlay::Placement::Top;
+        step.spotlightPadding = 4;
+        step.onBeforeShow = [this]() {
+            selectNavigationMode(4);
+            if (m_settingsPanel && m_versionCard) {
+                if (auto *scroll = m_settingsPanel->findChild<QScrollArea *>(QStringLiteral("settingsScroll"))) {
+                    scroll->ensureWidgetVisible(m_versionCard, 0, 12);
+                }
+            }
+        };
+        step.targetRect = [this, widgetRect](QWidget *overlay) {
+            return widgetRect(m_versionCard ? m_versionCard : m_settingsPanel, overlay);
+        };
+        steps.append(step);
+    }
+
+    m_onboardingOverlay->setSteps(std::move(steps));
+    m_onboardingOverlay->start(0);
 }
 
 QString MainWindow::topDisplayModeText(DebugDisplayMode mode)
@@ -559,12 +802,12 @@ QWidget *MainWindow::createTopStatusPanel()
     m_topClearFaultButton->setIconSize(QSize(20, 20));
     m_topClearFaultButton->setToolTip(QStringLiteral("\u6e05\u9664\u9519\u8bef"));
     connect(m_topClearFaultButton, &QPushButton::clicked, this, [this]() {
-        if (!m_serial || !m_serial->isOpen()) {
+        if (!m_device.isOpen()) {
             return;
         }
         float confirmedMode = 0.0f;
-        if (writeModeCommand(10, &confirmedMode)) {
-            readDeviceStatus();
+        if (m_device.writeModeCommand(10, &confirmedMode)) {
+            m_device.readDeviceStatus();
         }
     });
 
@@ -607,35 +850,13 @@ void MainWindow::resetCurrentSpeedSetpoints(bool sendToDevice)
     syncParameterUiValueByKey(QStringLiteral("current ref"), 0.0);
     syncParameterUiValueByKey(QStringLiteral("speed ref"), 0.0);
 
-    if (sendToDevice && m_serial && m_serial->isOpen()) {
-        if (!m_paramExchangeActive) {
-            sendParameterWrite(0x0135, 0.0f);
-            sendParameterWrite(0x0129, 0.0f);
-        } else {
-            m_deferredSetpointZeroPending = true;
-        }
+    if (sendToDevice) {
+        m_device.requestSetpointZero();
     }
 }
 
-void MainWindow::flushDeferredSetpointZero()
+void MainWindow::onDeviceStatus(int mode, int error, int previousMode, int previousError)
 {
-    if (!m_deferredSetpointZeroPending || m_paramExchangeActive) {
-        return;
-    }
-    m_deferredSetpointZeroPending = false;
-    if (m_serial && m_serial->isOpen() && (m_deviceModeRaw == 0 || m_deviceErrorRaw != 0)) {
-        sendParameterWrite(0x0135, 0.0f);
-        sendParameterWrite(0x0129, 0.0f);
-    }
-}
-
-void MainWindow::applyDeviceStatus(int mode, int error)
-{
-    const int previousMode = m_deviceModeRaw;
-    const int previousError = m_deviceErrorRaw;
-    m_deviceModeRaw = mode;
-    m_deviceErrorRaw = error;
-
     const bool hasFault = (error != 0);
     DebugFault fault = DebugFault::None;
     if (error >= int(DebugFault::CurrentOffsetError) &&
@@ -715,13 +936,13 @@ void MainWindow::applyDeviceStatus(int mode, int error)
 void MainWindow::updateDebugRunStopState()
 {
     if (m_debugRunButton) {
-        m_debugRunButton->setEnabled(!m_debugRunLocked && m_deviceModeRaw == 0 && m_deviceErrorRaw == 0);
+        m_debugRunButton->setEnabled(!m_debugRunLocked && m_device.mode() == 0 && m_device.error() == 0);
         m_debugRunButton->setProperty("locked", m_debugRunLocked);
         m_debugRunButton->style()->unpolish(m_debugRunButton);
         m_debugRunButton->style()->polish(m_debugRunButton);
     }
     if (m_debugStopButton) {
-        m_debugStopButton->setEnabled(m_serial && m_serial->isOpen() && m_deviceModeRaw != 0);
+        m_debugStopButton->setEnabled(m_device.isOpen() && m_device.mode() != 0);
     }
 }
 
@@ -806,21 +1027,6 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         (event->type() == QEvent::Resize || event->type() == QEvent::Move || event->type() == QEvent::Show)) {
         positionParameterActionPanel();
         return false;
-    }
-
-    if ((watched == m_firmwareUploadButton || watched == m_firmwareCancelButton) &&
-        event->type() == QEvent::ToolTip) {
-        auto *button = qobject_cast<QPushButton *>(watched);
-        if (button && !button->toolTip().isEmpty()) {
-            const QFontMetrics metrics(QToolTip::font());
-            const QSize textSize = metrics.size(Qt::TextSingleLine, button->toolTip());
-            const int tooltipHeight = textSize.height() + 8;
-            const QPoint buttonTopLeft = button->mapToGlobal(QPoint(0, 0));
-            const QPoint tooltipTopLeft(buttonTopLeft.x(),
-                                        buttonTopLeft.y() - tooltipHeight - 6);
-            QToolTip::showText(tooltipTopLeft, button->toolTip(), button);
-        }
-        return true;
     }
 
     return QMainWindow::eventFilter(watched, event);

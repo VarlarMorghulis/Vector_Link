@@ -1,8 +1,12 @@
 #include "uiiconutils.h"
 
+#include <QAbstractButton>
+#include <QEvent>
 #include <QHash>
+#include <QIconEngine>
 #include <QImage>
 #include <QPainter>
+#include <QPainterPath>
 
 namespace {
 
@@ -123,6 +127,137 @@ QImage preparedSource(const QString &resourcePath, UiIconUtils::BoundsMode bound
     return cropped;
 }
 
+class RowActionIconEngine final : public QIconEngine
+{
+public:
+    RowActionIconEngine(UiIconUtils::RowActionGlyph glyph, bool hovered)
+        : m_glyph(glyph)
+        , m_hovered(hovered)
+    {
+    }
+
+    QIconEngine *clone() const override
+    {
+        return new RowActionIconEngine(m_glyph, m_hovered);
+    }
+
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
+    {
+        return scaledPixmap(size, mode, state, 1.0);
+    }
+
+    QPixmap scaledPixmap(const QSize &size, QIcon::Mode mode, QIcon::State state, qreal scale) override
+    {
+        const qreal effectiveScale = scale > 0.0 ? scale : 1.0;
+        const QSize pixelSize(qMax(1, size.width()), qMax(1, size.height()));
+        QImage image(pixelSize, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        {
+            QPainter painter(&image);
+            paint(&painter, QRect(QPoint(0, 0), pixelSize), mode, state);
+        }
+        QPixmap pm = QPixmap::fromImage(image);
+        pm.setDevicePixelRatio(effectiveScale);
+        return pm;
+    }
+
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State) override
+    {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        const qreal side = qMin(rect.width(), rect.height());
+        painter->translate(rect.x() + (rect.width() - side) * 0.5,
+                           rect.y() + (rect.height() - side) * 0.5);
+        painter->scale(side / 16.0, side / 16.0);
+
+        const bool active = m_hovered || mode == QIcon::Active;
+        QColor ink;
+        if (mode == QIcon::Disabled) {
+            ink = QColor(QStringLiteral("#cbd5e1"));
+        } else if (m_glyph == UiIconUtils::RowActionGlyph::Upload) {
+            ink = active ? QColor(QStringLiteral("#111827")) : QColor(QStringLiteral("#6b7280"));
+        } else {
+            ink = active ? QColor(QStringLiteral("#1f2937")) : QColor(QStringLiteral("#9ca3af"));
+        }
+
+        if (m_glyph == UiIconUtils::RowActionGlyph::Upload) {
+            painter->setPen(QPen(ink, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->setBrush(Qt::NoBrush);
+            QPainterPath path;
+            path.moveTo(8.0, 10.6);
+            path.lineTo(8.0, 2.8);
+            path.moveTo(4.7, 6.0);
+            path.lineTo(8.0, 2.7);
+            path.lineTo(11.3, 6.0);
+            path.moveTo(3.0, 13.3);
+            path.lineTo(13.0, 13.3);
+            painter->drawPath(path);
+        } else {
+            painter->setPen(QPen(ink, 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawEllipse(QRectF(2.1, 2.1, 11.8, 11.8));
+
+            QPainterPath q;
+            q.moveTo(6.35, 6.25);
+            q.cubicTo(6.35, 4.95, 7.15, 4.45, 8.10, 4.45);
+            q.cubicTo(9.10, 4.45, 9.75, 5.05, 9.75, 5.95);
+            q.cubicTo(9.75, 6.80, 9.10, 7.25, 8.45, 7.65);
+            q.cubicTo(8.10, 7.88, 8.0, 8.15, 8.0, 8.80);
+            painter->drawPath(q);
+
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(ink);
+            painter->drawEllipse(QPointF(8.0, 11.0), 0.78, 0.78);
+        }
+
+        painter->restore();
+    }
+
+private:
+    UiIconUtils::RowActionGlyph m_glyph;
+    bool m_hovered = false;
+};
+
+class RowActionHoverFilter final : public QObject
+{
+public:
+    RowActionHoverFilter(QAbstractButton *button, UiIconUtils::RowActionGlyph glyph)
+        : QObject(button)
+        , m_button(button)
+        , m_glyph(glyph)
+    {
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == m_button) {
+            switch (event->type()) {
+            case QEvent::Enter:
+                if (m_button->isEnabled()) {
+                    m_button->setIcon(UiIconUtils::rowActionIcon(m_glyph, true));
+                }
+                break;
+            case QEvent::Leave:
+            case QEvent::Hide:
+                m_button->setIcon(UiIconUtils::rowActionIcon(m_glyph, false));
+                break;
+            case QEvent::EnabledChange:
+                m_button->setIcon(UiIconUtils::rowActionIcon(
+                    m_glyph, m_button->isEnabled() && m_button->underMouse()));
+                break;
+            default:
+                break;
+            }
+        }
+        return false;
+    }
+
+private:
+    QAbstractButton *m_button = nullptr;
+    UiIconUtils::RowActionGlyph m_glyph;
+};
+
 } // namespace
 
 namespace UiIconUtils {
@@ -216,6 +351,28 @@ QIcon icon(const QString &resourcePath,
     }
     cache.insert(key, result);
     return result;
+}
+
+QIcon rowActionIcon(RowActionGlyph glyph, bool hovered)
+{
+    if (glyph == RowActionGlyph::Upload) {
+        static const QIcon normalIcon(new RowActionIconEngine(RowActionGlyph::Upload, false));
+        static const QIcon hoveredIcon(new RowActionIconEngine(RowActionGlyph::Upload, true));
+        return hovered ? hoveredIcon : normalIcon;
+    }
+    static const QIcon normalIcon(new RowActionIconEngine(RowActionGlyph::Explain, false));
+    static const QIcon hoveredIcon(new RowActionIconEngine(RowActionGlyph::Explain, true));
+    return hovered ? hoveredIcon : normalIcon;
+}
+
+void applyRowActionIcon(QAbstractButton *button, RowActionGlyph glyph)
+{
+    if (!button) {
+        return;
+    }
+    button->setIconSize(QSize(18, 18));
+    button->setIcon(rowActionIcon(glyph, false));
+    button->installEventFilter(new RowActionHoverFilter(button, glyph));
 }
 
 } // namespace UiIconUtils

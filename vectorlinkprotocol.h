@@ -36,8 +36,14 @@ constexpr quint8 OpSweepDone = 0x44;
 
 constexpr quint8 SweepModeCurrent = 0;
 constexpr quint8 SweepModeSpeed = 1;
+constexpr quint8 SweepModeCurrentId = 2;
 
+constexpr quint8 SweepFlagNone = 0x00;
 constexpr quint8 SweepFlagPhaseCompensation = 0x01;
+
+constexpr quint8 SweepSatNone = 0x00;
+constexpr quint8 SweepSatVoltage = 0x01;
+constexpr quint8 SweepSatCurrent = 0x02;
 
 constexpr quint8 SweepDoneCompleted = 0;
 constexpr quint8 SweepDoneStopped = 1;
@@ -75,6 +81,7 @@ struct SweepPoint
     float freqHz = 0.0f;
     float gainDb = 0.0f;
     float phaseDeg = 0.0f;
+    quint8 satFlags = 0;
 };
 
 struct SweepStatus

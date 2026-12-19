@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/agent">
+        <file alias="Vector_Link_AI_Kit.zip">@ai_kit@</file>
+        <file alias="SKILL.md">@CMAKE_CURRENT_SOURCE_DIR@/mcp/SKILL.md</file>
+        <file alias="INSTALL.md">@CMAKE_CURRENT_SOURCE_DIR@/mcp/INSTALL.md</file>
+        <file alias="SAFETY.md">@CMAKE_CURRENT_SOURCE_DIR@/mcp/SAFETY.md</file>
+        <file alias="TOOLS.md">@CMAKE_CURRENT_SOURCE_DIR@/mcp/TOOLS.md</file>
+    </qresource>
+</RCC>

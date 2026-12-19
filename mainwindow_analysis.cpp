@@ -4,12 +4,15 @@
 #include "uiiconutils.h"
 #include "vectorlinkprotocol.h"
 
+#include <QAbstractButton>
 #include <QDoubleValidator>
 #include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStackedWidget>
@@ -22,8 +25,101 @@
 
 namespace {
 
+enum class AnalysisRowRole
+{
+    EditableParam,
+    AxisSelect,
+    ReadOnlyFc,
+    ReadOnlyBandwidth,
+    ReadOnlyPm,
+};
+
+class AnalysisRadioDotButton final : public QAbstractButton
+{
+public:
+    explicit AnalysisRadioDotButton(QWidget *parent = nullptr)
+        : QAbstractButton(parent)
+    {
+        setCheckable(true);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setFixedSize(18, 18);
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(18, 18);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        Q_UNUSED(event)
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const qreal side = qMin(width(), height()) - 4.0;
+        const QPointF center(width() / 2.0, height() / 2.0);
+        const QRectF outer(center.x() - side / 2.0,
+                           center.y() - side / 2.0,
+                           side,
+                           side);
+
+        const QColor dotColor = isEnabled() ? QColor(17, 24, 39) : QColor(148, 163, 184);
+        if (isChecked()) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(dotColor);
+            painter.drawEllipse(outer);
+
+            const qreal innerSide = side * 0.42;
+            const QRectF inner(center.x() - innerSide / 2.0,
+                               center.y() - innerSide / 2.0,
+                               innerSide,
+                               innerSide);
+            painter.setBrush(Qt::white);
+            painter.drawEllipse(inner);
+            return;
+        }
+
+        QPen pen(dotColor);
+        pen.setWidthF(1.2);
+        painter.setPen(pen);
+        painter.setBrush(Qt::white);
+        painter.drawEllipse(outer.adjusted(0.6, 0.6, -0.6, -0.6));
+    }
+};
+
+class ClickableChoiceLabel final : public QLabel
+{
+public:
+    explicit ClickableChoiceLabel(const QString &text, QAbstractButton *target, QWidget *parent = nullptr)
+        : QLabel(text, parent)
+        , m_target(target)
+    {
+        setObjectName(QStringLiteral("debugParamLabel"));
+        setCursor(Qt::PointingHandCursor);
+        setFixedHeight(20);
+        setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton && m_target && m_target->isEnabled()) {
+            m_target->click();
+            return;
+        }
+        QLabel::mousePressEvent(event);
+    }
+
+private:
+    QAbstractButton *m_target = nullptr;
+};
+
 struct AnalysisRowSpec
 {
+    AnalysisRowRole role;
     quint16 paramId;
     QString label;
     QString value;
@@ -89,8 +185,8 @@ QWidget *makeAnalysisRow(QWidget *parent, const AnalysisRowSpec &spec, QLineEdit
 
     auto *nameLabel = new QLabel(spec.label, row);
     nameLabel->setObjectName("debugParamLabel");
-    nameLabel->setMinimumWidth(160);
-    nameLabel->setMaximumWidth(160);
+    nameLabel->setMinimumWidth(180);
+    nameLabel->setMaximumWidth(180);
     nameLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     layout->addWidget(nameLabel, 0, Qt::AlignVCenter);
 
@@ -125,6 +221,9 @@ QWidget *makeAnalysisRow(QWidget *parent, const AnalysisRowSpec &spec, QLineEdit
     });
     if (spec.editable) {
         QObject::connect(input, &QLineEdit::editingFinished, row, [input, spec]() {
+            if (input->isReadOnly() || !input->isEnabled()) {
+                return;
+            }
             bool ok = false;
             const double value = input->text().trimmed().toDouble(&ok);
             if (!ok || !spec.hasRange || (value >= spec.minimum && value <= spec.maximum)) {
@@ -149,16 +248,14 @@ QWidget *makeAnalysisRow(QWidget *parent, const AnalysisRowSpec &spec, QLineEdit
 
     layout->addWidget(frame, 1, Qt::AlignVCenter);
 
-    auto *explain = makeAnalysisIconButton(row,
-                                           QStringLiteral(":/param_explain_v3.png"),
-                                           QStringLiteral("查看参数说明"),
-                                           24,
-                                           20);
+    auto *explain = new QPushButton(row);
     explain->setObjectName("debugParamExplainButton");
-    explain->setIcon(UiIconUtils::icon(QStringLiteral(":/param_explain_v3.png"),
-                                       QSize(20, 20),
-                                       QSize(18, 18),
-                                       UiIconUtils::BoundsMode::Alpha));
+    explain->setCursor(Qt::PointingHandCursor);
+    explain->setFlat(true);
+    explain->setFocusPolicy(Qt::NoFocus);
+    explain->setFixedSize(24, 24);
+    UiIconUtils::applyRowActionIcon(explain, UiIconUtils::RowActionGlyph::Explain);
+    explain->setToolTip(QStringLiteral("参数说明"));
     explain->setIconSize(QSize(20, 20));
     QObject::connect(explain, &QPushButton::clicked, explain, [explain, spec]() {
         QString detail = spec.comment;
@@ -231,79 +328,106 @@ QWidget *MainWindow::createAnalysisPanel()
     const QList<QList<AnalysisRowSpec>> pages = {
         // Current Test
         {
-            {0x0144, QStringLiteral("Iq Ref dc"), QStringLiteral("5"), QStringLiteral("A"),
+            {AnalysisRowRole::AxisSelect, 0x0000, QStringLiteral("Id/Iq Select"), QStringLiteral("Id"), QString(),
+             true, 0, true, false, 0.0, 1.0,
+             QStringLiteral("电流环扫频激励轴选择（Id轴无转矩无需堵转，Iq轴需堵转或带载）"),
+             QStringLiteral("Id；Iq")},
+            {AnalysisRowRole::EditableParam, 0x0153, QStringLiteral("Id Ref dc"), QStringLiteral("0"), QStringLiteral("A"),
+             false, 1, true, true, -25.0, 25.0,
+             QStringLiteral("d轴电流直流分量设定值"),
+             QStringLiteral("-25 - 25 A")},
+            {AnalysisRowRole::EditableParam, 0x0154, QStringLiteral("Id Ref sin"), QStringLiteral("1"), QStringLiteral("A"),
+             false, 1, true, true, 0.0, 5.0,
+             QStringLiteral("d轴电流交流小信号设定值"),
+             QStringLiteral("0 - 5 A")},
+            {AnalysisRowRole::EditableParam, 0x0144, QStringLiteral("Iq Ref dc"), QStringLiteral("0"), QStringLiteral("A"),
              false, 1, true, true, 0.0, 25.0,
              QStringLiteral("q轴电流直流分量设定值"),
              QStringLiteral("0 - 25 A")},
-            {0x0145, QStringLiteral("Iq Ref sin"), QStringLiteral("1"), QStringLiteral("A"),
+            {AnalysisRowRole::EditableParam, 0x0145, QStringLiteral("Iq Ref sin"), QStringLiteral("1"), QStringLiteral("A"),
              false, 1, true, true, 0.0, 5.0,
              QStringLiteral("q轴电流交流小信号设定值"),
              QStringLiteral("0 - 5 A")},
-            {0x0148, QStringLiteral("Current Start Freq"), QStringLiteral("1"), QStringLiteral("Hz"),
-             false, 1, true, true, 1.0, 1000.0,
+            {AnalysisRowRole::EditableParam, 0x0148, QStringLiteral("Current Start Freq"), QStringLiteral("1"), QStringLiteral("Hz"),
+             false, 1, true, true, 1.0, 4000.0,
              QStringLiteral("电流环扫频起始频率"),
-             QStringLiteral("1 - 1000 Hz")},
-            {0x0149, QStringLiteral("Current End Freq"), QStringLiteral("1000"), QStringLiteral("Hz"),
-             false, 1, true, true, 1.0, 1000.0,
+             QStringLiteral("1 - 4000 Hz")},
+            {AnalysisRowRole::EditableParam, 0x0149, QStringLiteral("Current End Freq"), QStringLiteral("1000"), QStringLiteral("Hz"),
+             false, 1, true, true, 1.0, 4000.0,
              QStringLiteral("电流环扫频终止频率"),
-             QStringLiteral("1 - 1000 Hz")},
-            {0x014A, QStringLiteral("Current Points"), QStringLiteral("30"), QString(),
+             QStringLiteral("1 - 4000 Hz")},
+            {AnalysisRowRole::EditableParam, 0x014A, QStringLiteral("Current Points"), QStringLiteral("30"), QString(),
              true, 0, true, true, 2.0, 64.0,
              QStringLiteral("电流环扫频取点数，对数等间隔"),
              QStringLiteral("2 - 64")},
-            {0x014B, QStringLiteral("Current Settle Periods"), QStringLiteral("5"), QString(),
+            {AnalysisRowRole::EditableParam, 0x014B, QStringLiteral("Current Settle Periods"), QStringLiteral("5"), QString(),
              true, 0, true, true, 1.0, 200.0,
              QStringLiteral("每频点积分前的稳定周期数"),
              QStringLiteral("1 - 200")},
-            {0x014C, QStringLiteral("Current Integ Periods"), QStringLiteral("10"), QString(),
+            {AnalysisRowRole::EditableParam, 0x014C, QStringLiteral("Current Integ Periods"), QStringLiteral("10"), QString(),
              true, 0, true, true, 1.0, 500.0,
              QStringLiteral("每频点锁相积分周期数"),
              QStringLiteral("1 - 500")},
-            {0x0000, QStringLiteral("Current Loop fc"), QStringLiteral("--"), QStringLiteral("Hz"),
+            {AnalysisRowRole::ReadOnlyFc, 0x0000, QStringLiteral("Current Loop fc"), QStringLiteral("--"), QStringLiteral("Hz"),
              false, 2, false, false, 0.0, 0.0,
-             QStringLiteral("电流环闭环带宽"),
+             QStringLiteral("电流环开环增益首次向下穿过 0 dB 的频率"),
+             QString()},
+            {AnalysisRowRole::ReadOnlyBandwidth, 0x0000, QStringLiteral("Current Loop Bandwidth"), QStringLiteral("--"), QStringLiteral("Hz"),
+             false, 2, false, false, 0.0, 0.0,
+             QStringLiteral("电流环闭环幅值相对首个频点首次下降 3 dB 的频率"),
+             QString()},
+            {AnalysisRowRole::ReadOnlyPm, 0x0000, QStringLiteral("Current Phase Margin"), QStringLiteral("--"), QStringLiteral("deg"),
+             false, 1, false, false, 0.0, 0.0,
+             QStringLiteral("电流环开环相位裕度（由闭环扫频反推）"),
              QString()},
         },
         // Speed Test
         {
-            {0x0146, QStringLiteral("Speed Ref dc"), QStringLiteral("0"), QStringLiteral("Turns/s"),
+            {AnalysisRowRole::EditableParam, 0x0146, QStringLiteral("Speed Ref dc"), QStringLiteral("0"), QStringLiteral("Turns/s"),
              false, 1, true, false, 0.0, 0.0,
-             QStringLiteral("速度环直流分量设定值"),
+             QStringLiteral("速度环直流分量设定值（建议大于交流幅值以避免过零静摩擦非线性）"),
              QString()},
-            {0x0147, QStringLiteral("Speed Ref sin"), QStringLiteral("0"), QStringLiteral("Turns/s"),
+            {AnalysisRowRole::EditableParam, 0x0147, QStringLiteral("Speed Ref sin"), QStringLiteral("0"), QStringLiteral("Turns/s"),
              false, 1, true, false, 0.0, 0.0,
              QStringLiteral("速度环交流小信号设定值"),
              QString()},
-            {0x014D, QStringLiteral("Speed Start Freq"), QStringLiteral("0.5"), QStringLiteral("Hz"),
+            {AnalysisRowRole::EditableParam, 0x014D, QStringLiteral("Speed Start Freq"), QStringLiteral("0.5"), QStringLiteral("Hz"),
              false, 1, true, true, 0.1, 1000.0,
              QStringLiteral("速度环扫频起始频率"),
              QStringLiteral("0.1 - 1000 Hz")},
-            {0x014E, QStringLiteral("Speed End Freq"), QStringLiteral("200"), QStringLiteral("Hz"),
+            {AnalysisRowRole::EditableParam, 0x014E, QStringLiteral("Speed End Freq"), QStringLiteral("200"), QStringLiteral("Hz"),
              false, 1, true, true, 0.1, 1000.0,
              QStringLiteral("速度环扫频终止频率"),
              QStringLiteral("0.1 - 1000 Hz")},
-            {0x014F, QStringLiteral("Speed Points"), QStringLiteral("20"), QString(),
+            {AnalysisRowRole::EditableParam, 0x014F, QStringLiteral("Speed Points"), QStringLiteral("20"), QString(),
              true, 0, true, true, 2.0, 64.0,
              QStringLiteral("速度环扫频取点数，对数等间隔"),
              QStringLiteral("2 - 64")},
-            {0x0150, QStringLiteral("Speed Settle Periods"), QStringLiteral("5"), QString(),
+            {AnalysisRowRole::EditableParam, 0x0150, QStringLiteral("Speed Settle Periods"), QStringLiteral("5"), QString(),
              true, 0, true, true, 1.0, 200.0,
              QStringLiteral("每频点积分前的稳定周期数"),
              QStringLiteral("1 - 200")},
-            {0x0151, QStringLiteral("Speed Integ Periods"), QStringLiteral("10"), QString(),
+            {AnalysisRowRole::EditableParam, 0x0151, QStringLiteral("Speed Integ Periods"), QStringLiteral("10"), QString(),
              true, 0, true, true, 1.0, 500.0,
              QStringLiteral("每频点锁相积分周期数"),
              QStringLiteral("1 - 500")},
-            {0x0000, QStringLiteral("Speed Loop fc"), QStringLiteral("--"), QStringLiteral("Hz"),
+            {AnalysisRowRole::ReadOnlyFc, 0x0000, QStringLiteral("Speed Loop fc"), QStringLiteral("--"), QStringLiteral("Hz"),
              false, 2, false, false, 0.0, 0.0,
-             QStringLiteral("速度环闭环带宽"),
+             QStringLiteral("速度环开环增益首次向下穿过 0 dB 的频率"),
+             QString()},
+            {AnalysisRowRole::ReadOnlyBandwidth, 0x0000, QStringLiteral("Speed Loop Bandwidth"), QStringLiteral("--"), QStringLiteral("Hz"),
+             false, 2, false, false, 0.0, 0.0,
+             QStringLiteral("速度环闭环幅值相对首个频点首次下降 3 dB 的频率"),
+             QString()},
+            {AnalysisRowRole::ReadOnlyPm, 0x0000, QStringLiteral("Speed Phase Margin"), QStringLiteral("--"), QStringLiteral("deg"),
+             false, 1, false, false, 0.0, 0.0,
+             QStringLiteral("速度环开环相位裕度（由闭环扫频反推）"),
              QString()},
         },
     };
 
     m_analysisParams.clear();
-    m_analysisCurrentFcInput = nullptr;
-    m_analysisSpeedFcInput = nullptr;
+    m_analysisCurrentAxisId = true;
 
     for (int pageIndex = 0; pageIndex < pages.size(); ++pageIndex) {
         auto *scroll = new QScrollArea(m_analysisPages);
@@ -320,17 +444,115 @@ QWidget *MainWindow::createAnalysisPanel()
         pageLayout->setSpacing(6);
 
         for (const AnalysisRowSpec &spec : pages.at(pageIndex)) {
+            if (spec.role == AnalysisRowRole::AxisSelect) {
+                auto *row = new QWidget(page);
+                row->setObjectName("debugParamRow");
+                row->setFixedHeight(30);
+
+                auto *rowLayout = new QHBoxLayout(row);
+                rowLayout->setContentsMargins(12, 0, 8, 0);
+                rowLayout->setSpacing(10);
+
+                auto *nameLabel = new QLabel(spec.label, row);
+                nameLabel->setObjectName("debugParamLabel");
+                nameLabel->setMinimumWidth(180);
+                nameLabel->setMaximumWidth(180);
+                nameLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+                rowLayout->addWidget(nameLabel, 0, Qt::AlignVCenter);
+
+                auto *choicePanel = new QWidget(row);
+                choicePanel->setObjectName("debugParamChoicePanel");
+                choicePanel->setFixedHeight(24);
+                choicePanel->setMinimumWidth(78);
+                choicePanel->setMaximumWidth(240);
+                choicePanel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                auto *choiceLayout = new QHBoxLayout(choicePanel);
+                choiceLayout->setContentsMargins(0, 0, 0, 0);
+                choiceLayout->setSpacing(0);
+
+                auto *idButton = new AnalysisRadioDotButton(choicePanel);
+                idButton->setToolTip(QStringLiteral("Id"));
+                auto *iqButton = new AnalysisRadioDotButton(choicePanel);
+                iqButton->setToolTip(QStringLiteral("Iq"));
+                auto *idLabel = new ClickableChoiceLabel(QStringLiteral("Id"), idButton, choicePanel);
+                auto *iqLabel = new ClickableChoiceLabel(QStringLiteral("Iq"), iqButton, choicePanel);
+                idLabel->setFixedWidth(20);
+                iqLabel->setFixedWidth(20);
+
+                auto applyAxisChoice = [this, idButton, iqButton](double value) {
+                    const bool useId = value >= 0.5;
+                    m_analysisCurrentAxisId = useId;
+                    const QSignalBlocker blockId(idButton);
+                    const QSignalBlocker blockIq(iqButton);
+                    idButton->setChecked(useId);
+                    iqButton->setChecked(!useId);
+                    updateAnalysisCurrentAxisState();
+                };
+                applyAxisChoice(1.0);
+
+                choiceLayout->addWidget(idButton, 0, Qt::AlignVCenter);
+                choiceLayout->addSpacing(4);
+                choiceLayout->addWidget(idLabel, 0, Qt::AlignVCenter);
+                choiceLayout->addSpacing(24);
+                choiceLayout->addWidget(iqButton, 0, Qt::AlignVCenter);
+                choiceLayout->addSpacing(4);
+                choiceLayout->addWidget(iqLabel, 0, Qt::AlignVCenter);
+                choiceLayout->addStretch(1);
+                rowLayout->addWidget(choicePanel, 1, Qt::AlignVCenter);
+
+                auto *explain = new QPushButton(row);
+                explain->setObjectName("debugParamExplainButton");
+                explain->setCursor(Qt::PointingHandCursor);
+                explain->setFlat(true);
+                explain->setFocusPolicy(Qt::NoFocus);
+                explain->setFixedSize(24, 24);
+                UiIconUtils::applyRowActionIcon(explain, UiIconUtils::RowActionGlyph::Explain);
+                explain->setToolTip(QStringLiteral("参数说明"));
+                QObject::connect(explain, &QPushButton::clicked, explain, [explain, spec]() {
+                    QString detail = spec.comment;
+                    if (!spec.allowedValues.isEmpty()) {
+                        detail += QStringLiteral("\n允许取值：") + spec.allowedValues;
+                    }
+                    StyledMessageDialog::detail(explain, spec.label, detail);
+                });
+                rowLayout->addWidget(explain, 0, Qt::AlignVCenter);
+
+                connect(idButton, &QAbstractButton::clicked, row, [applyAxisChoice]() {
+                    applyAxisChoice(1.0);
+                });
+                connect(iqButton, &QAbstractButton::clicked, row, [applyAxisChoice]() {
+                    applyAxisChoice(0.0);
+                });
+                registerParameterUiBinding(QStringLiteral("analysis/axis_select"), row,
+                    [applyAxisChoice](double value) {
+                        applyAxisChoice(value);
+                    },
+                    [this](double *value) {
+                        *value = m_analysisCurrentAxisId ? 1.0 : 0.0;
+                        return true;
+                    });
+
+                pageLayout->addWidget(row);
+                continue;
+            }
+
             QLineEdit *input = nullptr;
             pageLayout->addWidget(makeAnalysisRow(page, spec, &input));
-            if (!spec.editable) {
-                if (pageIndex == 0) {
-                    m_analysisCurrentFcInput = input;
-                } else {
-                    m_analysisSpeedFcInput = input;
-                }
+            auto &results = m_analysisResults[pageIndex];
+            if (spec.role == AnalysisRowRole::ReadOnlyFc) {
+                results.fc = input;
+                continue;
+            }
+            if (spec.role == AnalysisRowRole::ReadOnlyBandwidth) {
+                results.bandwidth = input;
+                continue;
+            }
+            if (spec.role == AnalysisRowRole::ReadOnlyPm) {
+                results.pm = input;
                 continue;
             }
             AnalysisParamBinding binding;
+            input->setProperty("gainParamId",spec.paramId);
             binding.paramId = spec.paramId;
             binding.input = input;
             binding.integer = spec.integer;
@@ -392,8 +614,40 @@ QWidget *MainWindow::createAnalysisPanel()
     layout->addWidget(card, 0);
     layout->addWidget(m_bodePlot, 1);
 
+    updateAnalysisCurrentAxisState();
     resetSweepUi(false, QString());
     return panel;
+}
+
+void MainWindow::updateAnalysisCurrentAxisState()
+{
+    auto setInputEditable = [](QLineEdit *input, bool editable) {
+        if (!input) {
+            return;
+        }
+        input->setProperty("editable", editable);
+        input->setReadOnly(!editable);
+        input->setEnabled(editable);
+        input->setFocusPolicy(editable ? Qt::StrongFocus : Qt::NoFocus);
+        input->setCursor(editable ? Qt::IBeamCursor : Qt::ArrowCursor);
+        if (!editable && input->hasFocus()) {
+            input->clearFocus();
+        }
+        input->style()->unpolish(input);
+        input->style()->polish(input);
+        input->update();
+    };
+
+    for (const AnalysisParamBinding &binding : std::as_const(m_analysisParams)) {
+        if (binding.page != 0 || !binding.input) {
+            continue;
+        }
+        if (binding.paramId == 0x0153 || binding.paramId == 0x0154) {
+            setInputEditable(binding.input, m_analysisCurrentAxisId);
+        } else if (binding.paramId == 0x0144 || binding.paramId == 0x0145) {
+            setInputEditable(binding.input, !m_analysisCurrentAxisId);
+        }
+    }
 }
 
 void MainWindow::ensureAnalysisPanelCreated()
@@ -441,12 +695,25 @@ void MainWindow::resetSweepUi(bool running, const QString &statusText)
     }
 }
 
-void MainWindow::startSweep()
+QString MainWindow::sweepStartConfirmPrompt(int page) const
+{
+    if (page == 0) {
+        return m_analysisCurrentAxisId
+                   ? QString()
+                   : QStringLiteral("启用q轴扫频，请确保电机已锁轴");
+    }
+    if (page == 1) {
+        return QStringLiteral("电机将启动，请注意安全");
+    }
+    return QString();
+}
+
+void MainWindow::startSweep(bool confirmedByOperator)
 {
     if (m_sweepRunning) {
         return;
     }
-    if (!m_serial || !m_serial->isOpen()) {
+    if (!m_device.isOpen()) {
         StyledMessageDialog::warning(this,
                                      QStringLiteral("设备未连接"),
                                      QStringLiteral("请先连接设备后再开始扫频。"));
@@ -455,16 +722,15 @@ void MainWindow::startSweep()
 
     const int page = m_analysisPages ? m_analysisPages->currentIndex() : 0;
 
-    readDeviceStatusBlocking();
-    if (m_deviceModeRaw != 0 || m_deviceErrorRaw != 0) {
+    m_device.readDeviceStatusBlocking();
+    if (m_device.mode() != 0 || m_device.error() != 0) {
         StyledMessageDialog::warning(this,
                                      QStringLiteral("设备状态不允许"),
                                      QStringLiteral("请先停止电机并清除故障，再开始扫频。"));
         return;
     }
 
-    // Push the parameters of the selected test to the device before arming it,
-    // mirroring the debug page's "configure then run" sequence.
+    QVector<QPair<quint16, float>> pendingWrites;
     for (const AnalysisParamBinding &binding : std::as_const(m_analysisParams)) {
         if (binding.page != page || !binding.input) {
             continue;
@@ -478,13 +744,7 @@ void MainWindow::startSweep()
             return;
         }
         const float value = binding.integer ? float(std::lround(parsed)) : float(parsed);
-        float confirmed = 0.0f;
-        if (!sendParameterWriteConfirmed(binding.paramId, value, &confirmed)) {
-            StyledMessageDialog::warning(this,
-                                         QStringLiteral("参数写入失败"),
-                                         QStringLiteral("设备未确认参数写入，扫频未开始。"));
-            return;
-        }
+        pendingWrites.append({binding.paramId, value});
     }
 
     auto valueFor = [this](quint16 paramId, double *out) {
@@ -512,20 +772,46 @@ void MainWindow::startSweep()
         return;
     }
 
+    const QString confirmPrompt = sweepStartConfirmPrompt(page);
+    if (!confirmedByOperator && !confirmPrompt.isEmpty()) {
+        if (!StyledMessageDialog::confirm(this,
+                                          QStringLiteral("安全提示"),
+                                          confirmPrompt,
+                                          QStringLiteral("OK"),
+                                          QStringLiteral("Cancel"))) {
+            return;
+        }
+        if (!m_device.isOpen()) {
+            return;
+        }
+    }
+
+    // Push the parameters of the selected test to the device before arming it,
+    // mirroring the debug page's "configure then run" sequence.
+    for (const auto &entry : std::as_const(pendingWrites)) {
+        if (m_runGuard && !m_runGuard()) return;
+        float confirmed = 0.0f;
+        if (!m_device.sendParameterWriteConfirmed(entry.first, entry.second, &confirmed)) {
+            StyledMessageDialog::warning(this,
+                                         QStringLiteral("参数写入失败"),
+                                         QStringLiteral("设备未确认参数写入，扫频未开始。"));
+            return;
+        }
+    }
+
     if (m_bodePlot) {
         m_bodePlot->setPlan(fStart, fEnd);
         m_bodePlot->beginSweep();
     }
-    if (m_analysisCurrentFcInput) {
-        m_analysisCurrentFcInput->setText(QStringLiteral("--"));
-    }
-    if (m_analysisSpeedFcInput) {
-        m_analysisSpeedFcInput->setText(QStringLiteral("--"));
+    for (const auto &results : m_analysisResults) {
+        for (auto *field : {results.fc, results.bandwidth, results.pm})
+            field->setText(QStringLiteral("--"));
     }
 
+    if (m_runGuard && !m_runGuard()) return;
     const int targetMode = (page == 0) ? 1 : 2; // Current_Mode / Speed_Mode
     float confirmedMode = 0.0f;
-    if (!writeModeCommand(targetMode, &confirmedMode) ||
+    if (!m_device.writeModeCommand(targetMode, &confirmedMode) ||
         int(std::lround(confirmedMode)) != targetMode) {
         StyledMessageDialog::warning(this,
                                      QStringLiteral("模式切换失败"),
@@ -536,19 +822,18 @@ void MainWindow::startSweep()
         return;
     }
 
-    const QByteArray frame = VectorLinkProtocol::buildSweepStartFrame(
-        (page == 0) ? VectorLinkProtocol::SweepModeCurrent : VectorLinkProtocol::SweepModeSpeed,
-        VectorLinkProtocol::SweepFlagPhaseCompensation,
-        m_sweepSeq);
-    if (m_serial->write(frame) != frame.size()) {
+    const quint8 sweepMode = (page == 0)
+                                 ? (m_analysisCurrentAxisId ? VectorLinkProtocol::SweepModeCurrentId
+                                                            : VectorLinkProtocol::SweepModeCurrent)
+                                 : VectorLinkProtocol::SweepModeSpeed;
+    if (!m_device.sendSweepStart(sweepMode, VectorLinkProtocol::SweepFlagNone)) {
         StyledMessageDialog::warning(this,
                                      QStringLiteral("发送失败"),
                                      QStringLiteral("扫频启动指令发送失败。"));
         float restoreMode = 0.0f;
-        writeModeCommand(0, &restoreMode);
+        m_device.writeModeCommand(0, &restoreMode);
         return;
     }
-    ++m_sweepSeq;
 
     m_sweepMode = page;
     m_sweepPointCount = 0;
@@ -561,26 +846,24 @@ void MainWindow::stopSweep()
     if (!m_sweepRunning) {
         return;
     }
-    if (!m_serial || !m_serial->isOpen()) {
+    if (!m_device.isOpen()) {
         m_sweepRunning = false;
         resetSweepUi(false, QStringLiteral("设备未连接"));
         return;
     }
 
-    const QByteArray frame = VectorLinkProtocol::buildSweepStopFrame(m_sweepSeq);
-    ++m_sweepSeq;
-    m_serial->write(frame);
+    m_device.sendSweepStop();
     resetSweepUi(true, QStringLiteral("正在停止…"));
 
     // Disabling the power stage re-enters the serial pump, so defer it until the
     // current call stack has unwound.
     QTimer::singleShot(0, this, [this]() {
-        if (!m_serial || !m_serial->isOpen()) {
+        if (!m_device.isOpen()) {
             return;
         }
         float confirmedMode = 0.0f;
-        if (writeModeCommand(0, &confirmedMode)) {
-            applyDeviceStatus(int(std::lround(confirmedMode)), m_deviceErrorRaw);
+        if (m_device.writeModeCommand(0, &confirmedMode)) {
+            m_device.applyDeviceStatus(int(std::lround(confirmedMode)), m_device.error());
         }
     });
 }
@@ -608,111 +891,104 @@ void MainWindow::exportSweepCsv()
     }
 }
 
-void MainWindow::handleSweepFrame(quint8 op, quint8 seq, quint8 status, const QByteArray &payload)
+void MainWindow::onSweepConfigured(quint8 status, const VectorLinkProtocol::SweepStatus &info)
 {
-    Q_UNUSED(seq);
-    using namespace VectorLinkProtocol;
-
-    if (op == OpSweepConfigResp) {
-        SweepStatus info;
-        if (!parseSweepConfigPayload(payload, &info)) {
-            return;
-        }
-        if (!info.accepted) {
-            m_sweepRunning = false;
-            if (m_bodePlot) {
-                m_bodePlot->clearData();
-            }
-            resetSweepUi(false,
-                         QStringLiteral("设备拒绝了扫频请求（状态码 %1）。").arg(int(status)));
-            QTimer::singleShot(0, this, [this]() {
-                if (!m_serial || !m_serial->isOpen()) {
-                    return;
-                }
-                float confirmedMode = 0.0f;
-                if (writeModeCommand(0, &confirmedMode)) {
-                    applyDeviceStatus(int(std::lround(confirmedMode)), m_deviceErrorRaw);
-                }
-            });
-            return;
-        }
-        m_sweepPointCount = int(info.pointCount);
-        return;
-    }
-
-    if (op == OpSweepResult) {
-        if (!m_sweepRunning) {
-            return;
-        }
-        SweepPoint point;
-        if (!parseSweepResultPayload(payload, &point)) {
-            return;
-        }
-        if (m_bodePlot) {
-            m_bodePlot->addPoint(point.freqHz, point.gainDb, point.phaseDeg);
-        }
-        if (m_analysisStatusLabel) {
-            m_analysisStatusLabel->setText(QStringLiteral("扫频进行中… %1 / %2 点")
-                                               .arg(int(point.pointIndex) + 1)
-                                               .arg(int(point.totalPoints)));
-        }
-        return;
-    }
-
-    if (op == OpSweepDone) {
-        SweepDone done;
-        if (!parseSweepDonePayload(payload, &done)) {
-            return;
-        }
+    if (!info.accepted) {
         m_sweepRunning = false;
-
-        QString text;
-        switch (done.reason) {
-        case SweepDoneCompleted:
-            text = QStringLiteral("扫频完成");
-            break;
-        case SweepDoneStopped:
-            text = QStringLiteral("扫频已停止");
-            break;
-        case SweepDoneFault:
-            text = QStringLiteral("设备故障，扫频中止");
-            break;
-        case SweepDoneDisconnected:
-            text = QStringLiteral("设备已断开，扫频中止");
-            break;
-        default:
-            text = QStringLiteral("扫频结束");
-            break;
-        }
-
         if (m_bodePlot) {
-            m_bodePlot->finishSweep();
-            double fc = 0.0;
-            if (m_bodePlot->minus3dBFrequency(&fc)) {
-                text += QStringLiteral("，-3dB 带宽 %1 Hz")
-                            .arg(fc, 0, 'f', fc < 100.0 ? 2 : 1);
-                QLineEdit *target = (m_sweepMode == 0) ? m_analysisCurrentFcInput
-                                                       : m_analysisSpeedFcInput;
-                if (target) {
-                    target->setText(QString::number(fc, 'f', fc < 100.0 ? 2 : 1));
-                }
-            } else {
-                text += QStringLiteral("，未找到 -3dB 点");
-            }
+            m_bodePlot->clearData();
         }
-        resetSweepUi(false, text);
-
-        // The firmware already dropped the excitation; make sure the power stage
-        // is off as well.
+        resetSweepUi(false,
+                     QStringLiteral("设备拒绝了扫频请求（状态码 %1）。").arg(int(status)));
         QTimer::singleShot(0, this, [this]() {
-            if (!m_serial || !m_serial->isOpen()) {
+            if (!m_device.isOpen()) {
                 return;
             }
             float confirmedMode = 0.0f;
-            if (writeModeCommand(0, &confirmedMode)) {
-                applyDeviceStatus(int(std::lround(confirmedMode)), m_deviceErrorRaw);
+            if (m_device.writeModeCommand(0, &confirmedMode)) {
+                m_device.applyDeviceStatus(int(std::lround(confirmedMode)), m_device.error());
             }
         });
         return;
     }
+    m_sweepPointCount = int(info.pointCount);
+}
+
+void MainWindow::onSweepPointReceived(const VectorLinkProtocol::SweepPoint &point)
+{
+    if (!m_sweepRunning) {
+        return;
+    }
+    if (m_bodePlot) {
+        m_bodePlot->addPoint(point.freqHz, point.gainDb, point.phaseDeg, point.satFlags);
+    }
+    if (m_analysisStatusLabel) {
+        m_analysisStatusLabel->setText(QStringLiteral("扫频进行中… %1 / %2 点")
+                                           .arg(int(point.pointIndex) + 1)
+                                           .arg(int(point.totalPoints)));
+    }
+}
+
+void MainWindow::onSweepFinished(const VectorLinkProtocol::SweepDone &done)
+{
+    using namespace VectorLinkProtocol;
+    m_sweepRunning = false;
+
+    QString text;
+    switch (done.reason) {
+    case SweepDoneCompleted:
+        text = QStringLiteral("扫频完成");
+        break;
+    case SweepDoneStopped:
+        text = QStringLiteral("扫频已停止");
+        break;
+    case SweepDoneFault:
+        text = QStringLiteral("设备故障，扫频中止");
+        break;
+    case SweepDoneDisconnected:
+        text = QStringLiteral("设备已断开，扫频中止");
+        break;
+    default:
+        text = QStringLiteral("扫频结束");
+        break;
+    }
+
+    if (m_bodePlot) {
+        m_bodePlot->finishSweep();
+        const auto &results = m_analysisResults[m_sweepMode];
+        const auto hz = [](double value) {
+            return QString::number(value, 'f', value < 100.0 ? 2 : 1);
+        };
+        double fc, pm, bandwidth;
+        if (m_bodePlot->phaseMarginDeg(&pm, &fc)) {
+            results.fc->setText(hz(fc));
+            results.pm->setText(QString::number(pm, 'f', 1));
+            text += QStringLiteral("，开环 fc %1 Hz，相位裕度 %2°").arg(hz(fc)).arg(pm, 0, 'f', 1);
+        } else {
+            text += QStringLiteral("，未找到开环 0 dB 点");
+        }
+        if (m_bodePlot->minus3dBFrequency(&bandwidth)) {
+            results.bandwidth->setText(hz(bandwidth));
+            text += QStringLiteral("，闭环带宽 %1 Hz").arg(hz(bandwidth));
+        } else {
+            text += QStringLiteral("，未找到闭环 -3 dB 点");
+        }
+        const int satCount = m_bodePlot->saturatedPointCount();
+        if (satCount > 0) {
+            text += QStringLiteral("（注意：%1 个频点发生饱和）").arg(satCount);
+        }
+    }
+    resetSweepUi(false, text);
+
+    // The firmware already dropped the excitation; make sure the power stage
+    // is off as well.
+    QTimer::singleShot(0, this, [this]() {
+        if (!m_device.isOpen()) {
+            return;
+        }
+        float confirmedMode = 0.0f;
+        if (m_device.writeModeCommand(0, &confirmedMode)) {
+            m_device.applyDeviceStatus(int(std::lround(confirmedMode)), m_device.error());
+        }
+    });
 }

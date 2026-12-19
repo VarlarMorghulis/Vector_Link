@@ -85,5 +85,52 @@ int main()
         return 13;
     }
 
+    const QVector<double> wrapped = {-170.0, 175.0, 150.0};
+    const QVector<double> unwrapped = unwrapPhasesDeg(wrapped);
+    if (!fuzzy(unwrapped.at(0), -170.0) ||
+        !fuzzy(unwrapped.at(1), -185.0) ||
+        !fuzzy(unwrapped.at(2), -210.0)) {
+        return 14;
+    }
+
+    // First-order system T(s) = wb / (s + wb) => L(s) = wb / s:
+    // at f = fb, |L| = 0 dB and angle(L) = -90 deg (PM = 90 deg).
+    const double fb = 100.0;
+    const QVector<double> sysFreqs = logSpacedFrequencies(1.0, 1000.0, 25);
+    QVector<double> sysGainDb;
+    QVector<double> sysPhaseDeg;
+    for (const double freq : sysFreqs) {
+        const double u = freq / fb;
+        const double magT = 1.0 / std::sqrt(1.0 + u * u);
+        const double phiT = -std::atan(u) * 180.0 / M_PI;
+        sysGainDb.append(20.0 * std::log10(magT));
+        sysPhaseDeg.append(phiT);
+    }
+    QVector<double> openGainDb;
+    QVector<double> openPhaseDeg;
+    if (!closedToOpenLoop(sysFreqs, sysGainDb, sysPhaseDeg, &openGainDb, &openPhaseDeg)) {
+        return 15;
+    }
+    double crossoverHz = 0.0;
+    double pmDeg = 0.0;
+    if (!findPhaseMargin(sysFreqs, openGainDb, openPhaseDeg, &crossoverHz, &pmDeg) ||
+        !fuzzy(crossoverHz, fb, 1.0) ||
+        !fuzzy(pmDeg, 90.0, 0.5)) {
+        return 16;
+    }
+
+    // Bounded PCHIP smoothing keeps endpoints exact and respects maxDeviation.
+    const QVector<double> noisyFreqs = {1.0, 10.0, 100.0, 1000.0};
+    const QVector<double> noisyVals = {0.0, -5.0, -3.0, -20.0};
+    QVector<double> smoothX;
+    QVector<double> smoothY;
+    smoothAndInterpolatePchip(noisyFreqs, noisyVals, true, 0.5, 8, &smoothX, &smoothY);
+    if (smoothX.size() != 3 * 8 + 1 ||
+        !fuzzy(smoothY.first(), 0.0) ||
+        !fuzzy(smoothY.last(), -20.0) ||
+        std::fabs(smoothY.at(8) - (-5.0)) > 0.5 + 1e-6) {
+        return 17;
+    }
+
     return 0;
 }

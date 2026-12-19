@@ -225,7 +225,7 @@ bool parseSweepConfigPayload(const QByteArray &payload, SweepStatus *status)
 
 bool parseSweepResultPayload(const QByteArray &payload, SweepPoint *point)
 {
-    if (!point || payload.size() != 16) {
+    if (!point || (payload.size() != 16 && payload.size() != 17)) {
         return false;
     }
 
@@ -236,6 +236,7 @@ bool parseSweepResultPayload(const QByteArray &payload, SweepPoint *point)
     parsed.freqHz = readFloat32(payload, 4);
     parsed.gainDb = readFloat32(payload, 8);
     parsed.phaseDeg = readFloat32(payload, 12);
+    parsed.satFlags = (payload.size() >= 17) ? quint8(payload.at(16)) : 0;
     *point = parsed;
     return true;
 }

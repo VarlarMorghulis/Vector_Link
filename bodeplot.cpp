@@ -4,15 +4,19 @@
 #include "third_party/qcustomplot/qcustomplot.h"
 #include "waveformuistyle.h"
 
+#include <QAbstractButton>
+#include <QEasingCurve>
 #include <QEvent>
 #include <QFile>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QMouseEvent>
-#include <QToolButton>
+#include <QPainter>
 #include <QSignalBlocker>
 #include <QTextStream>
+#include <QToolButton>
+#include <QVariantAnimation>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -24,6 +28,93 @@ const QColor PhaseColor("#d97706");
 const QColor MarkerColor("#dc2626");
 constexpr int AxisLeftMargin = WaveformUi::PlotLeftMargin;
 constexpr int AxisRightMargin = WaveformUi::PlotRightMargin;
+
+class BodeLoopModeToggle final : public QAbstractButton
+{
+public:
+    explicit BodeLoopModeToggle(QWidget *parent = nullptr)
+        : QAbstractButton(parent)
+    {
+        setCheckable(true);
+        setChecked(false);
+        setFixedSize(106, 22);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setToolTip(QStringLiteral("切换开环 / 闭环"));
+
+        m_animation = new QVariantAnimation(this);
+        m_animation->setDuration(180);
+        m_animation->setEasingCurve(QEasingCurve::OutCubic);
+        connect(m_animation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+            m_position = value.toReal();
+            update();
+        });
+        connect(this, &QAbstractButton::toggled, this, [this](bool openLoop) {
+            m_animation->stop();
+            m_animation->setStartValue(m_position);
+            m_animation->setEndValue(openLoop ? 1.0 : 0.0);
+            m_animation->start();
+        });
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(106, 22);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        const qreal pos = qBound(0.0, m_position, 1.0);
+        const QColor dark("#111827");
+        const QColor light("#ffffff");
+        const QColor bgColor = QColor::fromRgbF(
+            dark.redF() + (light.redF() - dark.redF()) * pos,
+            dark.greenF() + (light.greenF() - dark.greenF()) * pos,
+            dark.blueF() + (light.blueF() - dark.blueF()) * pos);
+        const QColor fgColor = QColor::fromRgbF(
+            light.redF() + (dark.redF() - light.redF()) * pos,
+            light.greenF() + (dark.greenF() - light.greenF()) * pos,
+            light.blueF() + (dark.blueF() - light.blueF()) * pos);
+
+        const QRectF pillRect(0.6, 0.6, width() - 1.2, height() - 1.2);
+        const qreal radius = pillRect.height() * 0.5;
+        painter.setPen(QPen(dark, 1.2));
+        painter.setBrush(bgColor);
+        painter.drawRoundedRect(pillRect, radius, radius);
+
+        const qreal thumbSize = 16.0;
+        const qreal margin = 3.0;
+        const qreal thumbTravel = width() - 2.0 * margin - thumbSize;
+        const QRectF thumbRect(margin + thumbTravel * pos,
+                               (height() - thumbSize) * 0.5,
+                               thumbSize,
+                               thumbSize);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fgColor);
+        painter.drawEllipse(thumbRect);
+
+        QFont labelFont = font();
+        labelFont.setPointSizeF(8.5);
+        labelFont.setWeight(QFont::DemiBold);
+        painter.setFont(labelFont);
+        painter.setPen(fgColor);
+
+        const bool showOpen = isChecked();
+        const QString label = showOpen ? QStringLiteral("Open Loop") : QStringLiteral("Close Loop");
+        const QRectF textRect = showOpen
+                                    ? QRectF(6.0, 0.0, width() - thumbSize - 11.0, height())
+                                    : QRectF(margin + thumbSize + 2.0, 0.0, width() - thumbSize - 11.0, height());
+        painter.drawText(textRect, Qt::AlignCenter, label);
+    }
+
+private:
+    QVariantAnimation *m_animation = nullptr;
+    qreal m_position = 0.0;
+};
 
 void stylePlot(QCustomPlot *plot, const QString &yLabel, bool showXAxis)
 {
@@ -72,7 +163,7 @@ QCPItemText *makeText(QCustomPlot *plot, const QColor &color)
     text->setClipAxisRect(plot->axisRect());
     return text;
 }
-}
+} // namespace
 
 BodePlotWidget::BodePlotWidget(QWidget *parent)
     : QWidget(parent)
@@ -85,13 +176,24 @@ BodePlotWidget::BodePlotWidget(QWidget *parent)
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(4);
+
     auto *toolbar = new QWidget(this);
     toolbar->setFixedHeight(26);
     auto *toolbarLayout = new QHBoxLayout(toolbar);
     toolbarLayout->setContentsMargins(0, 1, 0, 1);
     toolbarLayout->setSpacing(0);
+
+    auto *loopToggle = new BodeLoopModeToggle(toolbar);
+    loopToggle->setObjectName(QStringLiteral("bodeLoopModeToggle"));
+    m_loopModeToggle = loopToggle;
+    connect(m_loopModeToggle, &QAbstractButton::toggled, this, [this](bool openLoop) {
+        setOpenLoopMode(openLoop);
+    });
+    toolbarLayout->addWidget(m_loopModeToggle, 0, Qt::AlignVCenter);
+    toolbarLayout->addSpacing(8);
+
     m_exportButton = WaveformUi::makeButton(toolbar, QStringLiteral(":/save.png"),
-                                           QStringLiteral("数据保存（CSV）"));
+                                            QStringLiteral("导出 CSV"));
     m_exportButton->setObjectName(QStringLiteral("bodeSaveButton"));
     m_exportButton->setEnabled(false);
     connect(m_exportButton, &QToolButton::clicked, this, &BodePlotWidget::exportRequested);
@@ -121,13 +223,38 @@ BodePlotWidget::BodePlotWidget(QWidget *parent)
     m_magnitudeGraph = m_magnitudePlot->addGraph();
     m_magnitudeGraph->setPen(QPen(MagnitudeColor, 1.6));
     m_magnitudeGraph->setLineStyle(QCPGraph::lsLine);
-    m_magnitudeGraph->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 3));
+    m_magnitudeGraph->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssNone));
     m_magnitudeGraph->setName(QStringLiteral("Magnitude"));
+
+    m_magnitudePointsGraph = m_magnitudePlot->addGraph();
+    m_magnitudePointsGraph->setPen(Qt::NoPen);
+    m_magnitudePointsGraph->setLineStyle(QCPGraph::lsNone);
+    m_magnitudePointsGraph->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, MagnitudeColor, MagnitudeColor, 3.5));
+    m_magnitudePointsGraph->removeFromLegend();
+
+    m_magnitudeSatGraph = m_magnitudePlot->addGraph();
+    m_magnitudeSatGraph->setPen(Qt::NoPen);
+    m_magnitudeSatGraph->setLineStyle(QCPGraph::lsNone);
+    m_magnitudeSatGraph->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssCircle, QPen(MarkerColor, 1.5), Qt::NoBrush, 7.0));
+    m_magnitudeSatGraph->removeFromLegend();
+
     m_phaseGraph = m_phasePlot->addGraph();
     m_phaseGraph->setPen(QPen(PhaseColor, 1.6));
     m_phaseGraph->setLineStyle(QCPGraph::lsLine);
-    m_phaseGraph->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, 3));
+    m_phaseGraph->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssNone));
     m_phaseGraph->setName(QStringLiteral("Phase"));
+
+    m_phasePointsGraph = m_phasePlot->addGraph();
+    m_phasePointsGraph->setPen(Qt::NoPen);
+    m_phasePointsGraph->setLineStyle(QCPGraph::lsNone);
+    m_phasePointsGraph->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssDisc, PhaseColor, PhaseColor, 3.5));
+    m_phasePointsGraph->removeFromLegend();
+
+    m_phaseSatGraph = m_phasePlot->addGraph();
+    m_phaseSatGraph->setPen(Qt::NoPen);
+    m_phaseSatGraph->setLineStyle(QCPGraph::lsNone);
+    m_phaseSatGraph->setScatterStyle(QCPScatterStyle(QCPScatterStyle::ssCircle, QPen(MarkerColor, 1.5), Qt::NoBrush, 7.0));
+    m_phaseSatGraph->removeFromLegend();
 
     for (QCustomPlot *plot : {m_magnitudePlot, m_phasePlot}) {
         plot->legend->setVisible(true);
@@ -154,13 +281,24 @@ BodePlotWidget::BodePlotWidget(QWidget *parent)
     m_minus3dBFreqLine = makeLine(m_magnitudePlot, QPen(MarkerColor, 1.0, Qt::DashLine));
     m_minus3dBCaption = makeText(m_magnitudePlot, MarkerColor);
     m_minus3dBCaption->setPositionAlignment(Qt::AlignLeft | Qt::AlignBottom);
+
+    m_zeroDbLine = makeLine(m_magnitudePlot, QPen(MarkerColor, 1.0, Qt::DashLine));
+    m_crossoverFreqLine = makeLine(m_magnitudePlot, QPen(MarkerColor, 1.0, Qt::DashLine));
+    m_crossoverCaption = makeText(m_magnitudePlot, MarkerColor);
+    m_crossoverCaption->setPositionAlignment(Qt::AlignLeft | Qt::AlignBottom);
+
+    m_minus180DegLine = makeLine(m_phasePlot, QPen(MarkerColor, 1.0, Qt::DashLine));
+    m_pmFreqLine = makeLine(m_phasePlot, QPen(MarkerColor, 1.0, Qt::DashLine));
+    m_pmCaption = makeText(m_phasePlot, MarkerColor);
+    m_pmCaption->setPositionAlignment(Qt::AlignLeft | Qt::AlignBottom);
+
     m_cursorMagnitudeLine = makeLine(m_magnitudePlot, QPen(QColor("#111827"), 1.0, Qt::DashLine));
     m_cursorPhaseLine = makeLine(m_phasePlot, QPen(QColor("#111827"), 1.0, Qt::DashLine));
     m_cursorMagnitudeText = makeText(m_magnitudePlot, QColor("#111827"));
     m_cursorPhaseText = makeText(m_phasePlot, QColor("#111827"));
 
     m_cursorButton = WaveformUi::makeButton(toolbar, QStringLiteral(":/cursor.png"),
-                                           QStringLiteral("显示/隐藏游标"), true);
+                                            QStringLiteral("切换游标"), true);
     m_cursorButton->setObjectName(QStringLiteral("bodeCursorButton"));
     toolbarLayout->addWidget(m_cursorButton);
     const auto setCursorAppearance = [this](bool enabled) {
@@ -203,7 +341,8 @@ BodePlotWidget::BodePlotWidget(QWidget *parent)
             target->replot(QCustomPlot::rpQueuedReplot);
         });
     }
-    setMarkerVisible(false);
+    setClosedMarkerVisible(false);
+    setOpenMarkerVisible(false);
     updateCursorItems();
     m_initialized = true;
 }
@@ -253,8 +392,13 @@ void BodePlotWidget::beginSweep()
     m_frequencies.clear();
     m_gainsDb.clear();
     m_phasesDeg.clear();
+    m_openGainsDb.clear();
+    m_openPhasesDeg.clear();
+    m_satFlags.clear();
+    m_sweepFinished = false;
     m_userAdjustedRanges = false;
-    setMarkerVisible(false);
+    setClosedMarkerVisible(false);
+    setOpenMarkerVisible(false);
     applyDataToGraphs();
     updateRanges();
     updateCursorItems();
@@ -262,14 +406,32 @@ void BodePlotWidget::beginSweep()
     m_phasePlot->replot(QCustomPlot::rpQueuedReplot);
 }
 
-void BodePlotWidget::addPoint(double freqHz, double gainDb, double phaseDeg)
+void BodePlotWidget::addPoint(double freqHz, double gainDb, double phaseDeg, quint8 satFlags)
 {
     if (freqHz <= 0.0) {
         return;
     }
+
+    double unwrappedPhase = phaseDeg;
+    if (!m_phasesDeg.isEmpty()) {
+        double diff = unwrappedPhase - m_phasesDeg.last();
+        while (diff > 180.0) {
+            unwrappedPhase -= 360.0;
+            diff -= 360.0;
+        }
+        while (diff < -180.0) {
+            unwrappedPhase += 360.0;
+            diff += 360.0;
+        }
+    }
+
     m_frequencies.append(freqHz);
     m_gainsDb.append(gainDb);
-    m_phasesDeg.append(phaseDeg);
+    m_phasesDeg.append(unwrappedPhase);
+    m_satFlags.append(satFlags);
+    SweepPlan::closedToOpenLoop(m_frequencies, m_gainsDb, m_phasesDeg,
+                                &m_openGainsDb, &m_openPhasesDeg);
+
     applyDataToGraphs();
     if (!m_userAdjustedRanges) {
         updateRanges();
@@ -282,6 +444,8 @@ void BodePlotWidget::addPoint(double freqHz, double gainDb, double phaseDeg)
 
 void BodePlotWidget::finishSweep()
 {
+    m_sweepFinished = true;
+    applyDataToGraphs();
     updateMarker();
     if (!m_userAdjustedRanges) {
         updateRanges();
@@ -296,39 +460,38 @@ void BodePlotWidget::clearData()
     m_frequencies.clear();
     m_gainsDb.clear();
     m_phasesDeg.clear();
+    m_openGainsDb.clear();
+    m_openPhasesDeg.clear();
+    m_satFlags.clear();
+    m_sweepFinished = false;
     m_userAdjustedRanges = false;
-    setMarkerVisible(false);
+    setClosedMarkerVisible(false);
+    setOpenMarkerVisible(false);
     applyDataToGraphs();
     updateCursorItems();
     m_magnitudePlot->replot(QCustomPlot::rpQueuedReplot);
     m_phasePlot->replot(QCustomPlot::rpQueuedReplot);
 }
 
-QVector<double> BodePlotWidget::smoothSeries(const QVector<double> &x, const QVector<double> &y)
+void BodePlotWidget::setOpenLoopMode(bool openLoop)
 {
-    Q_UNUSED(x)
-    if (y.size() < 3) {
-        return y;
+    if (m_openLoopMode == openLoop) {
+        return;
     }
-    constexpr int segments = 8;
-    QVector<double> result;
-    result.reserve((y.size() - 1) * segments + 1);
-    for (int i = 0; i < y.size() - 1; ++i) {
-        const double p0 = y.at(qMax(0, i - 1));
-        const double p1 = y.at(i);
-        const double p2 = y.at(i + 1);
-        const double p3 = y.at(qMin(y.size() - 1, i + 2));
-        for (int s = 0; s < segments; ++s) {
-            const double t = double(s) / segments;
-            const double t2 = t * t;
-            const double t3 = t2 * t;
-            result.append(0.5 * ((2.0 * p1) + (-p0 + p2) * t +
-                                 (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
-                                 (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3));
-        }
+    m_openLoopMode = openLoop;
+    if (m_loopModeToggle && m_loopModeToggle->isChecked() != openLoop) {
+        const QSignalBlocker blocker(m_loopModeToggle);
+        m_loopModeToggle->setChecked(openLoop);
     }
-    result.append(y.last());
-    return result;
+    m_magnitudeGraph->setName(openLoop ? QStringLiteral("Open Magnitude") : QStringLiteral("Magnitude"));
+    m_phaseGraph->setName(openLoop ? QStringLiteral("Open Phase") : QStringLiteral("Phase"));
+    applyDataToGraphs();
+    updateYRanges();
+    updateMarker();
+    updateCursorItems();
+    m_magnitudePlot->replot(QCustomPlot::rpQueuedReplot);
+    m_phasePlot->replot(QCustomPlot::rpQueuedReplot);
+    emit loopModeChanged(openLoop);
 }
 
 void BodePlotWidget::applyDataToGraphs()
@@ -336,32 +499,45 @@ void BodePlotWidget::applyDataToGraphs()
     if (m_frequencies.isEmpty()) {
         m_magnitudeGraph->data()->clear();
         m_phaseGraph->data()->clear();
+        m_magnitudePointsGraph->data()->clear();
+        m_phasePointsGraph->data()->clear();
+        m_magnitudeSatGraph->data()->clear();
+        m_phaseSatGraph->data()->clear();
         return;
     }
-    QVector<double> x;
-    QVector<double> gains;
-    QVector<double> phases;
-    if (m_frequencies.size() >= 3) {
-        constexpr int segments = 8;
-        x.reserve((m_frequencies.size() - 1) * segments + 1);
-        for (int i = 0; i < m_frequencies.size() - 1; ++i) {
-            const double logStart = std::log(m_frequencies.at(i));
-            const double logEnd = std::log(m_frequencies.at(i + 1));
-            for (int s = 0; s < segments; ++s) {
-                const double t = double(s) / segments;
-                x.append(std::exp(logStart + (logEnd - logStart) * t));
-            }
+
+    const QVector<double> &activeGains = m_openLoopMode ? m_openGainsDb : m_gainsDb;
+    const QVector<double> &activePhases = m_openLoopMode ? m_openPhasesDeg : m_phasesDeg;
+
+    QVector<double> xGain;
+    QVector<double> yGain;
+    QVector<double> xPhase;
+    QVector<double> yPhase;
+    const bool applyDenoise = m_sweepFinished && m_frequencies.size() >= 3;
+    const double maxGainDev = m_openLoopMode ? 1.0 : 0.5;
+    const double maxPhaseDev = m_openLoopMode ? 3.0 : 2.5;
+    SweepPlan::smoothAndInterpolatePchip(m_frequencies, activeGains, applyDenoise,
+                                         maxGainDev, 12, &xGain, &yGain);
+    SweepPlan::smoothAndInterpolatePchip(m_frequencies, activePhases, applyDenoise,
+                                         maxPhaseDev, 12, &xPhase, &yPhase);
+
+    m_magnitudeGraph->setData(xGain, yGain, true);
+    m_phaseGraph->setData(xPhase, yPhase, true);
+    m_magnitudePointsGraph->setData(m_frequencies, activeGains, true);
+    m_phasePointsGraph->setData(m_frequencies, activePhases, true);
+
+    QVector<double> satFreqs;
+    QVector<double> satGains;
+    QVector<double> satPhases;
+    for (int i = 0; i < m_frequencies.size(); ++i) {
+        if (i < m_satFlags.size() && m_satFlags.at(i) != 0) {
+            satFreqs.append(m_frequencies.at(i));
+            satGains.append(activeGains.at(i));
+            satPhases.append(activePhases.at(i));
         }
-        x.append(m_frequencies.last());
-        gains = smoothSeries(m_frequencies, m_gainsDb);
-        phases = smoothSeries(m_frequencies, m_phasesDeg);
-    } else {
-        x = m_frequencies;
-        gains = m_gainsDb;
-        phases = m_phasesDeg;
     }
-    m_magnitudeGraph->setData(x, gains, true);
-    m_phaseGraph->setData(x, phases, true);
+    m_magnitudeSatGraph->setData(satFreqs, satGains, true);
+    m_phaseSatGraph->setData(satFreqs, satPhases, true);
 }
 
 void BodePlotWidget::updateRanges()
@@ -370,9 +546,17 @@ void BodePlotWidget::updateRanges()
     const double upper = m_hasPlan ? m_fEndHz : (m_frequencies.isEmpty() ? 1000.0 : m_frequencies.last());
     m_magnitudePlot->xAxis->setRange(lower, upper);
     m_phasePlot->xAxis->setRange(lower, upper);
-    if (m_gainsDb.isEmpty()) {
+    updateYRanges();
+}
+
+void BodePlotWidget::updateYRanges()
+{
+    const QVector<double> &activeGains = m_openLoopMode ? m_openGainsDb : m_gainsDb;
+    const QVector<double> &activePhases = m_openLoopMode ? m_openPhasesDeg : m_phasesDeg;
+    if (activeGains.isEmpty() || activePhases.isEmpty()) {
         return;
     }
+
     auto rangeFor = [](const QVector<double> &values, double minSpan) {
         double minimum = *std::min_element(values.cbegin(), values.cend());
         double maximum = *std::max_element(values.cbegin(), values.cend());
@@ -385,34 +569,73 @@ void BodePlotWidget::updateRanges()
         }
         return QCPRange(minimum - 0.10 * span, maximum + 0.10 * span);
     };
-    m_magnitudePlot->yAxis->setRange(rangeFor(m_gainsDb, 6.0));
-    m_phasePlot->yAxis->setRange(rangeFor(m_phasesDeg, 30.0));
+    m_magnitudePlot->yAxis->setRange(rangeFor(activeGains, 6.0));
+    m_phasePlot->yAxis->setRange(rangeFor(activePhases, 30.0));
 }
 
 void BodePlotWidget::updateMarker()
 {
-    double fc = 0.0;
-    if (!SweepPlan::findMinus3dBFrequency(m_frequencies, m_gainsDb, &fc)) {
-        setMarkerVisible(false);
+    const double xLower = m_hasPlan ? m_fStartHz : (m_frequencies.isEmpty() ? 1.0 : m_frequencies.first());
+    const double xUpper = m_hasPlan ? m_fEndHz : (m_frequencies.isEmpty() ? 1000.0 : m_frequencies.last());
+
+    if (!m_openLoopMode) {
+        setOpenMarkerVisible(false);
+        double fc = 0.0;
+        if (!SweepPlan::findMinus3dBFrequency(m_frequencies, m_gainsDb, &fc)) {
+            setClosedMarkerVisible(false);
+            return;
+        }
+        const double targetDb = m_gainsDb.first() - 3.0;
+        m_minus3dBDbLine->point1->setCoords(xLower, targetDb);
+        m_minus3dBDbLine->point2->setCoords(xUpper, targetDb);
+        m_minus3dBFreqLine->point1->setCoords(fc, m_magnitudePlot->yAxis->range().lower - 1000.0);
+        m_minus3dBFreqLine->point2->setCoords(fc, m_magnitudePlot->yAxis->range().upper + 1000.0);
+        m_minus3dBCaption->position->setCoords(fc, targetDb);
+        m_minus3dBCaption->setText(QStringLiteral(" -3dB: %1 Hz").arg(fc, 0, 'f', fc < 100.0 ? 2 : 1));
+        setClosedMarkerVisible(true);
         return;
     }
-    const double targetDb = m_gainsDb.first() - 3.0;
-    const double xLower = m_hasPlan ? m_fStartHz : m_frequencies.first();
-    const double xUpper = m_hasPlan ? m_fEndHz : m_frequencies.last();
-    m_minus3dBDbLine->point1->setCoords(xLower, targetDb);
-    m_minus3dBDbLine->point2->setCoords(xUpper, targetDb);
-    m_minus3dBFreqLine->point1->setCoords(fc, m_magnitudePlot->yAxis->range().lower - 1000.0);
-    m_minus3dBFreqLine->point2->setCoords(fc, m_magnitudePlot->yAxis->range().upper + 1000.0);
-    m_minus3dBCaption->position->setCoords(fc, targetDb);
-    m_minus3dBCaption->setText(QStringLiteral(" -3dB: %1 Hz").arg(fc, 0, 'f', fc < 100.0 ? 2 : 1));
-    setMarkerVisible(true);
+
+    setClosedMarkerVisible(false);
+    double crossoverHz = 0.0;
+    double pmDeg = 0.0;
+    if (!SweepPlan::findPhaseMargin(m_frequencies, m_openGainsDb, m_openPhasesDeg,
+                                    &crossoverHz, &pmDeg)) {
+        setOpenMarkerVisible(false);
+        return;
+    }
+    m_zeroDbLine->point1->setCoords(xLower, 0.0);
+    m_zeroDbLine->point2->setCoords(xUpper, 0.0);
+    m_crossoverFreqLine->point1->setCoords(crossoverHz, m_magnitudePlot->yAxis->range().lower - 1000.0);
+    m_crossoverFreqLine->point2->setCoords(crossoverHz, m_magnitudePlot->yAxis->range().upper + 1000.0);
+    m_crossoverCaption->position->setCoords(crossoverHz, 0.0);
+    m_crossoverCaption->setText(QStringLiteral(" 0dB: %1 Hz")
+                                    .arg(crossoverHz, 0, 'f', crossoverHz < 100.0 ? 2 : 1));
+
+    m_minus180DegLine->point1->setCoords(xLower, -180.0);
+    m_minus180DegLine->point2->setCoords(xUpper, -180.0);
+    m_pmFreqLine->point1->setCoords(crossoverHz, m_phasePlot->yAxis->range().lower - 1000.0);
+    m_pmFreqLine->point2->setCoords(crossoverHz, m_phasePlot->yAxis->range().upper + 1000.0);
+    m_pmCaption->position->setCoords(crossoverHz, pmDeg - 180.0);
+    m_pmCaption->setText(QStringLiteral(" PM: %1 deg").arg(pmDeg, 0, 'f', 1));
+    setOpenMarkerVisible(true);
 }
 
-void BodePlotWidget::setMarkerVisible(bool visible)
+void BodePlotWidget::setClosedMarkerVisible(bool visible)
 {
     m_minus3dBDbLine->setVisible(visible);
     m_minus3dBFreqLine->setVisible(visible);
     m_minus3dBCaption->setVisible(visible);
+}
+
+void BodePlotWidget::setOpenMarkerVisible(bool visible)
+{
+    m_zeroDbLine->setVisible(visible);
+    m_crossoverFreqLine->setVisible(visible);
+    m_crossoverCaption->setVisible(visible);
+    m_minus180DegLine->setVisible(visible);
+    m_pmFreqLine->setVisible(visible);
+    m_pmCaption->setVisible(visible);
 }
 
 void BodePlotWidget::setCursorFrequency(double frequencyHz)
@@ -477,6 +700,23 @@ bool BodePlotWidget::minus3dBFrequency(double *fcHz) const
     return SweepPlan::findMinus3dBFrequency(m_frequencies, m_gainsDb, fcHz);
 }
 
+bool BodePlotWidget::phaseMarginDeg(double *pmDeg, double *crossoverHz) const
+{
+    return SweepPlan::findPhaseMargin(m_frequencies, m_openGainsDb, m_openPhasesDeg,
+                                      crossoverHz, pmDeg);
+}
+
+int BodePlotWidget::saturatedPointCount() const
+{
+    int count = 0;
+    for (const quint8 flag : m_satFlags) {
+        if (flag != 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 bool BodePlotWidget::exportCsv(const QString &path) const
 {
     QFile file(path);
@@ -484,9 +724,17 @@ bool BodePlotWidget::exportCsv(const QString &path) const
         return false;
     }
     QTextStream stream(&file);
-    stream << SweepPlan::csvHeader();
+    stream << SweepPlan::csvHeaderWithOpenLoop();
     for (int i = 0; i < m_frequencies.size(); ++i) {
-        stream << SweepPlan::csvRow(m_frequencies.at(i), m_gainsDb.at(i), m_phasesDeg.at(i));
+        const double openGain = i < m_openGainsDb.size() ? m_openGainsDb.at(i) : 0.0;
+        const double openPhase = i < m_openPhasesDeg.size() ? m_openPhasesDeg.at(i) : 0.0;
+        const quint8 sat = i < m_satFlags.size() ? m_satFlags.at(i) : 0;
+        stream << SweepPlan::csvRowWithOpenLoop(m_frequencies.at(i),
+                                                m_gainsDb.at(i),
+                                                m_phasesDeg.at(i),
+                                                openGain,
+                                                openPhase,
+                                                sat);
     }
     return true;
 }

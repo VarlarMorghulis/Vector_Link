@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
+        <file>bottom_laser_opaque.png</file>
         <file alias="motor_logo.png">motor_logo.png</file>
         <file alias="app_black.png">app_black.png</file>
         <file alias="app_white.png">app_white.png</file>
@@ -57,6 +58,6 @@
         <file alias="wave_visible.png">wave_visible.png</file>
         <file alias="wave_hidden.png">wave_hidden.png</file>
         <file alias="wave_legend.png">wave_legend.png</file>
-        <file alias="firmwares/Vector Mini G431 2026-11.hex">firmwares/Vector Mini G431.hex</file>
+        <file alias="firmwares/Vector Mini G431 2026-12.hex">firmwares/Vector Mini G431.hex</file>
     </qresource>
 </RCC>

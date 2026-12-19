@@ -67,7 +67,6 @@ FIRMWARE_PROTOCOL_IDS = {
     "MOTOR_CONTROL_POS_DEC": 0x0134,
     "MOTOR_CONTROL_IS_REF": 0x0135,
     "MOTOR_CONTROL_FW_MARGIN": 0x0136,
-    "MOTOR_CONTROL_FW_RS_MARGIN": 0x0137,
     "MOTOR_CONTROL_FW_BW": 0x0138,
     "MOTOR_CONTROL_FW_MAX_CURRENT": 0x0152,
     "MTPA_ID_MTPA": 0x0139,
@@ -81,6 +80,8 @@ FIRMWARE_PROTOCOL_IDS = {
     # Sweep settings remain RAM-only; catalog membership does not persist them.
     "ANALYSIS_IQ_REF_DC": 0x0144,
     "ANALYSIS_IQ_REF_SIN": 0x0145,
+    "ANALYSIS_ID_REF_DC": 0x0153,
+    "ANALYSIS_ID_REF_SIN": 0x0154,
     "ANALYSIS_SPEED_REF_DC": 0x0146,
     "ANALYSIS_SPEED_REF_SIN": 0x0147,
     "ANALYSIS_CURRENT_F_START": 0x0148,
@@ -93,6 +94,69 @@ FIRMWARE_PROTOCOL_IDS = {
     "ANALYSIS_SPEED_POINTS": 0x014F,
     "ANALYSIS_SPEED_SETTLE": 0x0150,
     "ANALYSIS_SPEED_INTEG": 0x0151,
+}
+
+
+# USB PARAM ID -> (even CAN parameter ID, three ASCII characters for UART).
+# Keep legacy CAN pairs 0x8E..0x93 free. Sweep settings use USB only.
+BUS_ADDRESSES = {
+    0x0100: (0x08, "pol"),  # pol
+    0x0101: (0x84, "mrs"),  # Rs
+    0x0102: (0x86, "mld"),  # Ld
+    0x0103: (0x88, "mlq"),  # Lq
+    0x0104: (0x8A, "mfx"),  # Flux
+    0x0105: (0x0A, "e1e"),  # enc1_enable
+    0x0106: (0x0C, "e1t"),  # enc1_type
+    0x0107: (0x0E, "e1b"),  # enc1_spi
+    0x0108: (0x10, "e1d"),  # enc1_dir
+    0x0109: (0x12, "e1o"),  # enc1_ofs
+    0x010A: (0x14, "e2e"),  # enc2_enable
+    0x010B: (0x16, "e2t"),  # enc2_type
+    0x010C: (0x18, "e2b"),  # enc2_spi
+    0x010D: (0x1A, "e2d"),  # enc2_dir
+    0x010E: (0x1C, "e2o"),  # enc2_ofs
+    0x010F: (0x1E, "sle"),  # sensorless
+    0x0110: (0x28, "ica"),  # i_cal
+    0x0111: (0x2A, "rsl"),  # rs_limit
+    0x0112: (0x2C, "lsl"),  # l_limit
+    0x0113: (0x2E, "mcd"),  # duty_limit
+    0x0117: (0x30, "iol"),  # i_out_limit
+    0x0118: (0x32, "iph"),  # i_max
+    0x0119: (0x34, "vmi"),  # v_min
+    0x011A: (0x36, "vma"),  # v_max
+    0x011B: (0x38, "sol"),  # spd_out_limit
+    0x011C: (0x3A, "msl"),  # spd_max
+    0x011D: (0x3C, "tma"),  # t_max
+    0x011E: (0x3E, "cid"),  # can_id
+    0x011F: (0x40, "cbr"),  # can_br
+    0x0120: (0x42, "chb"),  # can_hb
+    0x0121: (0x44, "dqe"),  # dq_decouple
+    0x0122: (0x46, "mtp"),  # mtpa_fw
+    0x0124: (0x4E, "idp"),  # id_kp
+    0x0125: (0x50, "idi"),  # id_ki
+    0x0126: (0x52, "iqp"),  # iq_kp
+    0x0127: (0x54, "iqi"),  # iq_ki
+    0x0128: (0x56, "cbw"),  # current_bw
+    0x0129: (0x04, "s_s"),  # spd_set
+    0x012A: (0x58, "s_p"),  # spd_kp
+    0x012B: (0x5A, "s_i"),  # spd_ki
+    0x012C: (0x5C, "ren"),  # ramp_en
+    0x012D: (0x5E, "sac"),  # spd_acc
+    0x012E: (0x60, "sde"),  # spd_dec
+    0x012F: (0x06, "p_s"),  # pos_set
+    0x0130: (0x62, "pzp"),  # pos_zero
+    0x0131: (0x64, "p_p"),  # pos_kp
+    0x0132: (0x66, "p_d"),  # pos_kd
+    0x0133: (0x68, "pac"),  # pos_acc
+    0x0134: (0x6A, "pde"),  # pos_dec
+    0x0135: (0x02, "i_s"),  # i_set
+    0x0136: (0x4A, "fvm"),  # fw_margin
+    0x0138: (0x4C, "fwb"),  # fw_bw
+    0x013D: (0x20, "ifs"),  # if_speed
+    0x013E: (0x22, "ifl"),  # if_lock
+    0x013F: (0x24, "ifr"),  # if_ramp
+    0x0143: (0x26, "ifh"),  # if_redrag
+    0x0152: (0x48, "fwi"),  # fw_max_current
 }
 
 
@@ -154,7 +218,7 @@ def load_catalog(workbook: Path):
     for row_number, values in read_rows(workbook):
         name = values.get("A", "")
         field = values.get("I", "")
-        if name.startswith(("参数 /", "调试 /")):
+        if name.startswith(("参数 /", "调试 /", "分析 /")):
             section = name.split("/", 1)[1].strip()
             continue
         if row_number <= 3 or not name or not field:
@@ -203,7 +267,13 @@ def load_catalog(workbook: Path):
             "MotorControl.sl_if_lock": 0x013E, "MotorControl.sl_if_ramp": 0x013F,
             "MotorControl.sl_redrag_hyst": 0x0143,
             "MotorControl.speed_PI_rate": 0x8030,
-            "上位机计算（-3dB 插值）": 0x803C,
+            "上位机计算（Current fc）": 0x803C,
+            "上位机选择（SWEEP_MODE_CURRENT_ID / SWEEP_MODE_CURRENT）": 0x803D,
+            "上位机计算（Current PM）": 0x803E,
+            "上位机计算（Speed PM）": 0x803F,
+            "上位机计算（Speed fc）": 0x8040,
+            "上位机计算（Current Loop Bandwidth）": 0x8041,
+            "上位机计算（Speed Loop Bandwidth）": 0x8042,
         }
         # Rows such as the host-computed bandwidth result and the reserved PI
         # weight remain in the workbook for documentation but have no runtime
@@ -219,6 +289,7 @@ def load_catalog(workbook: Path):
                 "unit": values.get("D", ""),
                 "format": values.get("F", ""),
                 "decimals": precision(values.get("F", "")),
+                "range": values.get("B", ""),
                 "minimum": "" if bounds is None else f"{bounds[0]:g}",
                 "maximum": "" if bounds is None else f"{bounds[1]:g}",
                 "editable": values.get("H", "") == "是",
@@ -256,6 +327,9 @@ def write_qt(entries, destination: Path) -> None:
         "    bool hasRange;",
         "    int decimals;",
         "    bool editable;",
+        "    int canId; // Even base ID, -1 if CAN is unavailable",
+        "    const char *uartId;",
+        "    quint16 outputLimitId = 0; // For references with a dynamic symmetric range",
         "};",
         "",
         "constexpr quint16 Mode = 0x0000;",
@@ -279,13 +353,18 @@ def write_qt(entries, destination: Path) -> None:
     for item in entries:
         minimum = item["minimum"] or "0.0"
         maximum = item["maximum"] or "0.0"
+        can_id, uart_id = BUS_ADDRESSES.get(item["id"], (-1, ""))
+        limit_id = {"[-i_out_limit,i_out_limit]": 0x0117,
+                    "[-spd_out_limit,spd_out_limit]": 0x011B}.get(item["range"])
         cpp.append(
-            "        {0x%04X, \"%s\", \"%s\", \"%s\", \"%s\", \"%s\", \"%s\", %s, %s, %s, %d, %s},"
+            "        {0x%04X, \"%s\", \"%s\", \"%s\", \"%s\", \"%s\", \"%s\", %s, %s, %s, %d, %s, %s, \"%s\"%s},"
             % (
                 item["id"], item["name"].replace('"', '\\"'), item["field"], item["section"],
                 item["default"].replace('"', '\\"'), item["unit"], item["format"], minimum,
                 maximum, "true" if item["minimum"] else "false", item["decimals"],
                 "true" if item["editable"] else "false",
+                f"0x{can_id:02X}" if can_id >= 0 else "-1", uart_id,
+                f", 0x{limit_id:04X}" if limit_id else "",
             )
         )
     cpp.extend(["    };", "    return values;", "}", "", "} // namespace VectorLinkParameters", ""])
@@ -302,7 +381,8 @@ def write_firmware(entries, destination: Path) -> None:
                              f"0x{definitions[name]:04X} -> 0x{item_id:04X}")
         if item_id >= 0x8000:
             continue  # Host-only documentation/computed values.
-        definitions[name] = item_id
+        if item_id not in definitions.values():
+            definitions[name] = item_id
 
     lines = [
         "#ifndef VECTORLINK_PARAMETER_CATALOG_FW_H",
@@ -317,8 +397,7 @@ def write_firmware(entries, destination: Path) -> None:
     ]
     for name, item_id in definitions.items():
         lines.append(f"#define VL_PARAM_{name} 0x{item_id:04X}U")
-    count = len(set(definitions.values()))
-    lines.extend([f"#define VL_PARAM_TABLE_COUNT {count}U", "", "#endif"])
+    lines.extend(["", "#endif"])
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

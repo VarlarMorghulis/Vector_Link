@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "channelwidgets.h"
 #include "styledmessagedialog.h"
 #include "uiiconutils.h"
 
@@ -197,6 +198,13 @@ struct DebugParamSpec
     // to the device by the Run sequence; they are only written on explicit user
     // input or the dedicated zero-set command.
     bool runtimeWrite = true;
+    // Shared by the editor, the Run binding and the slider across copies of this spec.
+    std::shared_ptr<double> outputLimit = {};
+    double lower() const { return outputLimit ? -*outputLimit : minimum; }
+    double upper() const { return outputLimit ? *outputLimit : maximum; }
+    bool accepts(double v) const {
+        return std::isfinite(v) && (!hasRange || (v >= lower() && v <= upper()));
+    }
 };
 
 struct DebugModeSpec
@@ -239,8 +247,8 @@ QString debugAllowedValues(const DebugParamSpec &spec)
         return QString();
     }
     const QString unit = spec.unit[0] == '\0' ? QString() : QStringLiteral(" ") + QString::fromUtf8(spec.unit);
-    return formatDebugValue(spec.minimum, spec.decimals) + QStringLiteral(" - ") +
-           formatDebugValue(spec.maximum, spec.decimals) + unit;
+    return formatDebugValue(spec.lower(), spec.decimals) + QStringLiteral(" - ") +
+           formatDebugValue(spec.upper(), spec.decimals) + unit;
 }
 
 bool valuesEqual(double lhs, double rhs)
@@ -387,7 +395,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
                                     QStringLiteral(":/debug_zero.png"),
                                     QSize(24, 24),
                                     QSize(20, 20));
-        zeroButton->setToolTip(QStringLiteral("设置当前位置为零点"));
+        zeroButton->setToolTip(QStringLiteral("设为零点"));
         zeroButton->move(122, (30 - zeroButton->height()) / 2);
         zeroButton->raise();
     }
@@ -491,8 +499,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         }
     } else if (!enumValues.isEmpty()) {
         createInputFrame();
-        combo = new QComboBox(row);
-        combo->setObjectName("debugParamCombo");
+        combo = ChannelUi::combo("debugParamCombo", row);
         combo->setProperty("editable", spec.editable);
         combo->setFixedHeight(22);
         combo->setFocusPolicy(Qt::ClickFocus);
@@ -572,7 +579,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
             if (!ok) {
                 return false;
             }
-            if (spec.hasRange && (value < spec.minimum || value > spec.maximum)) {
+            if (!spec.accepts(value)) {
                 return false;
             }
             *out = float(value);
@@ -585,13 +592,13 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
             if (!ok) {
                 return;
             }
-            if (spec.hasRange && (value < spec.minimum || value > spec.maximum)) {
+            if (!spec.accepts(value)) {
                 StyledMessageDialog::warning(input,
                                              QStringLiteral("参数超出范围"),
                                              QStringLiteral("%1\n允许范围：%2 - %3\n请输入范围内的数值。")
                                                  .arg(QString::fromLatin1(spec.name))
-                                                 .arg(formatDebugValue(spec.minimum, spec.decimals))
-                                                 .arg(formatDebugValue(spec.maximum, spec.decimals)));
+                                                 .arg(formatDebugValue(spec.lower(), spec.decimals))
+                                                 .arg(formatDebugValue(spec.upper(), spec.decimals)));
                 input->setFocus();
                 return;
             }
@@ -629,6 +636,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
             }
             });
         }
+        input->setProperty("gainParamId",spec.paramId);
         inputLayout->addWidget(input, 0, Qt::AlignVCenter);
 
         auto *unit = new QLabel(QString::fromUtf8(spec.unit), editorWidget);
@@ -638,6 +646,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         inputLayout->addStretch(1);
         registerSync(syncKey, row, [input, spec](double value) {
             const QSignalBlocker blocker(input);
+            if (spec.outputLimit) value = std::clamp(value, spec.lower(), spec.upper());
             input->setText(formatDebugValue(value, spec.decimals));
             resizeDebugInputToText(input);
             input->clearFocus();
@@ -655,16 +664,14 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     layout->addWidget(editorWidget, 1, Qt::AlignVCenter);
     layout->addSpacing(6);
 
-    auto *upload = makeIconButton(row,
-                                  QStringLiteral("debugParamUploadButton"),
-                                  QStringLiteral(":/upload.png"),
-                                  QSize(24, 24),
-                                  QSize(20, 20));
-    upload->setIcon(UiIconUtils::icon(QStringLiteral(":/upload.png"),
-                                      QSize(20, 20),
-                                      QSize(16, 16),
-                                      UiIconUtils::BoundsMode::Alpha,
-                                      QColor(Qt::black)));
+    auto *upload = new QPushButton(row);
+    upload->setObjectName(QStringLiteral("debugParamUploadButton"));
+    upload->setCursor(Qt::PointingHandCursor);
+    upload->setFlat(true);
+    upload->setFocusPolicy(Qt::NoFocus);
+    upload->setFixedSize(24, 24);
+    UiIconUtils::applyRowActionIcon(upload, UiIconUtils::RowActionGlyph::Upload);
+    upload->setToolTip(QStringLiteral("\u8bfb\u53d6\u53c2\u6570"));
     if (customUploadAction) {
         QObject::connect(upload, &QPushButton::clicked, row, customUploadAction);
     } else if (spec.paramId >= 0 && readBack) {
@@ -675,16 +682,14 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     layout->addWidget(upload, 0, Qt::AlignVCenter);
     layout->addSpacing(4);
 
-    auto *explain = makeIconButton(row,
-                                   QStringLiteral("debugParamExplainButton"),
-                                   QStringLiteral(":/param_explain_v3.png"),
-                                   QSize(24, 24),
-                                   QSize(20, 20));
-    explain->setIcon(UiIconUtils::icon(QStringLiteral(":/param_explain_v3.png"),
-                                       QSize(20, 20),
-                                       QSize(18, 18),
-                                       UiIconUtils::BoundsMode::Alpha));
-    explain->setToolTip(QStringLiteral("\u67e5\u770b\u53c2\u6570\u8bf4\u660e"));
+    auto *explain = new QPushButton(row);
+    explain->setObjectName(QStringLiteral("debugParamExplainButton"));
+    explain->setCursor(Qt::PointingHandCursor);
+    explain->setFlat(true);
+    explain->setFocusPolicy(Qt::NoFocus);
+    explain->setFixedSize(24, 24);
+    UiIconUtils::applyRowActionIcon(explain, UiIconUtils::RowActionGlyph::Explain);
+    explain->setToolTip(QStringLiteral("\u53c2\u6570\u8bf4\u660e"));
     if (customExplainAction) {
         QObject::connect(explain, &QPushButton::clicked, explain, [explain, customExplainAction]() {
             customExplainAction(explain);
@@ -737,13 +742,15 @@ QWidget *MainWindow::createLeftPanel()
 
 QWidget *MainWindow::createControlCard()
 {
+    auto currentLimit = std::make_shared<double>(5.0);
+    auto speedLimit = std::make_shared<double>(10.0);
     const QList<DebugModeSpec> modes = {
         {"Current Mode",
-          {{"Current Ref", "0", "A", "电流设定值", "current ref", -40.0, 40.0, true, 2, "", true, 0x0135},
-          {"Id Kp", "0", "", "电流环d轴比例系数", "id kp", 0.0, 0.0, false, 2, "", true, 0x0124},
-          {"Id Ki", "0", "", "电流环d轴积分系数", "id ki", 0.0, 0.0, false, 2, "", true, 0x0125},
-          {"Iq Kp", "0", "", "电流环q轴比例系数", "iq kp", 0.0, 0.0, false, 2, "", true, 0x0126},
-          {"Iq Ki", "0", "", "电流环q轴积分系数", "iq ki", 0.0, 0.0, false, 2, "", true, 0x0127},
+          {{"Current Ref", "0", "A", "电流设定值及滑条范围受 Current Output Limit 限制", "current ref", 0, 0, true, 2, "", true, 0x0135, true, currentLimit},
+          {"Id Kp", "0", "", "电流环d轴比例系数", "id kp", 0.0, 0.0, false, 3, "", true, 0x0124},
+          {"Id Ki", "0", "", "电流环d轴积分系数", "id ki", 0.0, 0.0, false, 3, "", true, 0x0125},
+          {"Iq Kp", "0", "", "电流环q轴比例系数", "iq kp", 0.0, 0.0, false, 3, "", true, 0x0126},
+          {"Iq Ki", "0", "", "电流环q轴积分系数", "iq ki", 0.0, 0.0, false, 3, "", true, 0x0127},
            {"Current Bandwidth", "100", "Hz", "电流环带宽", "current bandwidth", 10.0, 1000.0, true, 0, "", true, 0x0128}},
          0,
          -3.0,
@@ -751,13 +758,13 @@ QWidget *MainWindow::createControlCard()
          2,
          "A"},
         {"Speed Mode",
-         {{"Speed Ref", "0", "Turns/s", "速度设定值", "speed ref", -50.0, 50.0, true, 2, "", true, 0x0129},
-          {"Speed Kp", "0.05", "", "速度环比例系数", "speed kp", 0.01, 2.0, true, 2, "", true, 0x012A},
-          {"Speed Ki", "0.5", "", "速度环积分系数", "speed ki", 0.0, 2.0, true, 2, "", true, 0x012B},
+         {{"Speed Ref", "0", "Turns/s", "速度设定值及滑条范围受 Speed Output Limit 限制", "speed ref", 0, 0, true, 2, "", true, 0x0129, true, speedLimit},
+          {"Speed Kp", "0.05", "", "速度环比例系数", "speed kp", 0.01, 2.0, true, 3, "", true, 0x012A},
+          {"Speed Ki", "0.5", "", "速度环积分系数", "speed ki", 0.0, 2.0, true, 3, "", true, 0x012B},
           {"Ramp Enable", "enable", "", "速度爬升使能", "ramp enable", 0.0, 0.0, false, 0, "enable;disable", true, 0x012C},
           {"Speed Acc", "50", "Turns/s", "速度环加速度", "speed acc", 0.0, 1000.0, true, 2, "", true, 0x012D},
           {"Speed Dec", "50", "Turns/s", "速度环减速度", "speed dec", 0.0, 1000.0, true, 2, "", true, 0x012E},
-          {"Current Output Limit", "5", "A", "电流输出限制", "current output limit", 0.1, 40.0, true, 2, "", true, 0x0117}},
+          {"Current Output Limit", "5", "A", "限制电流设定值和速度环输出", "current output limit", 0.1, 40.0, true, 2, "", true, 0x0117}},
          0,
          -10.0,
          10.0,
@@ -766,14 +773,14 @@ QWidget *MainWindow::createControlCard()
         {"Position Mode",
          {{"Pos Ref", "0", "Turns", "位置设定值", "pos ref", 0.0, 0.0, false, 3, "", true, 0x012F},
           {"Pos Zero Point", "0", "Turns", "位置环零点", "pos zero point", 0.0, 0.0, false, 3, "", true, 0x0130, false},
-          {"Speed Kp", "0.05", "", "速度环比例系数", "speed kp", 0.01, 2.0, true, 2, "", true, 0x012A},
-          {"Speed Ki", "0.5", "", "速度环积分系数", "speed ki", 0.0, 2.0, true, 2, "", true, 0x012B},
-          {"Pos Kp", "0.1", "", "位置环比例系数", "pos kp", 0.01, 1.0, true, 2, "", true, 0x0131},
+          {"Speed Kp", "0.05", "", "速度环比例系数", "speed kp", 0.01, 2.0, true, 3, "", true, 0x012A},
+          {"Speed Ki", "0.5", "", "速度环积分系数", "speed ki", 0.0, 2.0, true, 3, "", true, 0x012B},
+          {"Pos Kp", "0.1", "", "位置环比例系数", "pos kp", 0.01, 100.0, true, 3, "", true, 0x0131},
           {"Pos Kd", "0", "", "位置环微分系数", "pos kd", 0.0, 5.0, true, 2, "", true, 0x0132},
           {"Pos Acc", "10", "Turns/s", "位置环加速度", "pos acc", 0.0, 200.0, true, 2, "", true, 0x0133},
           {"Pos Dec", "10", "Turns/s", "位置环减速度", "pos dec", 0.0, 200.0, true, 2, "", true, 0x0134},
-          {"Current Output Limit", "5", "A", "电流输出限制", "current output limit", 0.1, 40.0, true, 2, "", true, 0x0117},
-          {"Speed Output Limit", "10", "Turns/s", "转速输出限制", "speed output limit", 0.0, 400.0, true, 2, "", true, 0x011B}},
+          {"Current Output Limit", "5", "A", "限制电流设定值和速度环输出", "current output limit", 0.1, 40.0, true, 2, "", true, 0x0117},
+          {"Speed Output Limit", "10", "Turns/s", "限制速度设定值和位置环输出", "speed output limit", 0.0, 400.0, true, 2, "", true, 0x011B}},
          0,
          -50.0,
          50.0,
@@ -844,6 +851,7 @@ QWidget *MainWindow::createControlCard()
     for (int i = 0; i < modes.size(); ++i) {
         const QString title = QString::fromLatin1(modes.at(i).title);
         auto *tab = makeModeTab(title, tabContent, i == 0);
+        tab->setProperty("debugTab",i);
         tabButtons.append(tab);
         tabsLayout->addWidget(tab);
     }
@@ -887,40 +895,45 @@ QWidget *MainWindow::createControlCard()
         return checkAndHandleSensorlessMtpaConflict(key, value, dialogParent);
     };
     auto sendDebugParam = [this](quint16 paramId, float value) {
-        return sendParameterWrite(paramId, value);
+        return m_device.sendParameterWrite(paramId, value);
     };
     auto sendDebugParamConfirmed = [this](quint16 paramId, float value, float *confirmed) {
-        return sendParameterWriteConfirmed(paramId, value, confirmed);
+        return m_device.sendParameterWriteConfirmed(paramId, value, confirmed);
     };
     auto readDebugParam = [this](quint16 paramId, const QString &key) {
         syncParameterFromDevice(paramId, key);
         if (key == QStringLiteral("Sensorless enable") || key == QStringLiteral("MTPA/Field Weakening enable")) {
             enforceSensorlessMtpaExclusivityAfterLoad(this);
+        } else if (key == QStringLiteral("current bandwidth")) {
+            syncParameterFromDevice(0x0124, QStringLiteral("id kp"));
+            syncParameterFromDevice(0x0125, QStringLiteral("id ki"));
+            syncParameterFromDevice(0x0126, QStringLiteral("iq kp"));
+            syncParameterFromDevice(0x0127, QStringLiteral("iq ki"));
         }
     };
     auto readResetEpoch = [this]() {
         return m_runtimeSetpointResetEpoch;
     };
 	auto zeroPositionCommand = [this]() {
-		if (!m_serial || !m_serial->isOpen()) {
+		if (!m_device.isOpen()) {
 			return;
 		}
 		float confirmedMode = 0.0f;
-		if (writeModeCommand(7, &confirmedMode)) {
+		if (m_device.writeModeCommand(7, &confirmedMode)) {
 			QElapsedTimer timer;
 			timer.start();
 			while (timer.elapsed() < 1500) {
-				if (!m_serial || !m_serial->isOpen()) {
+				if (!m_device.isOpen()) {
 					return;
 				}
-				if (m_deviceModeRaw == 0) {
+				if (m_device.mode() == 0) {
 					break;
 				}
 				QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 10);
-				readDeviceStatus();
+				m_device.readDeviceStatus();
 			}
 			syncParameterFromDevice(0x0130, QStringLiteral("pos zero point"));
-			readDeviceStatus();
+			m_device.readDeviceStatus();
 		}
 	};
     QList<QLineEdit *> refInputs;
@@ -1220,15 +1233,16 @@ QWidget *MainWindow::createControlCard()
             return;
         }
 
-        if (!m_serial || !m_serial->isOpen()) {
+        if (!m_device.isOpen()) {
             StyledMessageDialog::warning(this, QStringLiteral("\u8bbe\u5907\u672a\u8fde\u63a5"), QStringLiteral("\u8bf7\u5148\u8fde\u63a5\u8bbe\u5907\u540e\u518d\u542f\u52a8\u7535\u673a\u3002"));
             return;
         }
-        readDeviceStatusBlocking();
-        if (m_deviceModeRaw != 0 || m_deviceErrorRaw != 0) {
+        m_device.readDeviceStatusBlocking();
+        if (m_device.mode() != 0 || m_device.error() != 0) {
             return;
         }
 
+        if (m_runGuard && !m_runGuard()) return;
         // Sync encoder enable and sensorless/MTPA flags (disabling 0-valued flags first)
         double onBoardVal = 0.0;
         double externalVal = 1.0;
@@ -1237,53 +1251,64 @@ QWidget *MainWindow::createControlCard()
         readParameterUiValueByKey(QStringLiteral("External encoder enable"), &externalVal);
         readParameterUiValueByKey(QStringLiteral("MTPA/Field Weakening enable"), &mtpaVal);
         float confirmedFlag = 0.0f;
-        if (!sendParameterWriteConfirmed(0x0105, onBoardVal >= 0.5 ? 1.0f : 0.0f, &confirmedFlag) ||
-            !sendParameterWriteConfirmed(0x010A, externalVal >= 0.5 ? 1.0f : 0.0f, &confirmedFlag)) {
+        if (!m_device.sendParameterWriteConfirmed(0x0105, onBoardVal >= 0.5 ? 1.0f : 0.0f, &confirmedFlag) ||
+            !m_device.sendParameterWriteConfirmed(0x010A, externalVal >= 0.5 ? 1.0f : 0.0f, &confirmedFlag)) {
             return;
         }
         if (sensorlessEnabled) {
-            if (!sendParameterWriteConfirmed(0x0122, 0.0f, &confirmedFlag) ||
-                !sendParameterWriteConfirmed(0x010F, 1.0f, &confirmedFlag)) {
+            if (!m_device.sendParameterWriteConfirmed(0x0122, 0.0f, &confirmedFlag) ||
+                !m_device.sendParameterWriteConfirmed(0x010F, 1.0f, &confirmedFlag)) {
                 return;
             }
         } else {
-            if (!sendParameterWriteConfirmed(0x010F, 0.0f, &confirmedFlag) ||
-                !sendParameterWriteConfirmed(0x0122, mtpaVal >= 0.5 ? 1.0f : 0.0f, &confirmedFlag)) {
+            if (!m_device.sendParameterWriteConfirmed(0x010F, 0.0f, &confirmedFlag) ||
+                !m_device.sendParameterWriteConfirmed(0x0122, mtpaVal >= 0.5 ? 1.0f : 0.0f, &confirmedFlag)) {
                 return;
             }
         }
 
         for (const auto &binding : modeBindings.at(index)) {
+            if (m_runGuard && !m_runGuard()) return;
             if (binding.paramId == 0x010F) {
                 continue;
             }
             float value = 0.0f;
-            if (binding.readValue && binding.readValue(&value)) {
-                float confirmedValue = 0.0f;
-                if (!sendParameterWriteConfirmed(binding.paramId, value, &confirmedValue)) {
-                    return;
-                }
+            if (!binding.readValue || !binding.readValue(&value)) {
+                StyledMessageDialog::warning(this, QStringLiteral("参数无效"),
+                                             QStringLiteral("请检查当前模式的设定值及允许范围。"));
+                return;
+            }
+            float confirmedValue = 0.0f;
+            if (!m_device.sendParameterWriteConfirmed(binding.paramId, value, &confirmedValue)) {
+                return;
             }
         }
+        if (index == 0) {
+            syncParameterFromDevice(0x0124, QStringLiteral("id kp"));
+            syncParameterFromDevice(0x0125, QStringLiteral("id ki"));
+            syncParameterFromDevice(0x0126, QStringLiteral("iq kp"));
+            syncParameterFromDevice(0x0127, QStringLiteral("iq ki"));
+        }
 
+        if (m_runGuard && !m_runGuard()) return;
         const int targetMode = index + 1;
         float confirmedMode = 0.0f;
-        const bool modeAccepted = writeModeCommand(targetMode, &confirmedMode) &&
+        const bool modeAccepted = m_device.writeModeCommand(targetMode, &confirmedMode) &&
                                   int(std::lround(confirmedMode)) == targetMode;
-        if (modeAccepted && m_deviceErrorRaw == 0 && m_deviceModeRaw == targetMode) {
+        if (modeAccepted && m_device.error() == 0 && m_device.mode() == targetMode) {
             m_debugRunLocked = true;
             updateDebugRunStopState();
         } else if (targetMode == 1 || targetMode == 2) {
-            resetCurrentSpeedSetpoints(m_serial && m_serial->isOpen());
+            resetCurrentSpeedSetpoints(m_device.isOpen());
         }
     });
     QObject::connect(stopButton, &QPushButton::clicked, card, [this]() {
-        if (!m_serial || !m_serial->isOpen()) {
+        if (!m_device.isOpen()) {
             return;
         }
         float confirmedMode = 0.0f;
-        if (writeModeCommand(0, &confirmedMode)) {
-            applyDeviceStatus(int(std::lround(confirmedMode)), m_deviceErrorRaw);
+        if (m_device.writeModeCommand(0, &confirmedMode)) {
+            m_device.applyDeviceStatus(int(std::lround(confirmedMode)), m_device.error());
         }
     });
     runStopLayout->addWidget(runButton, 0, Qt::AlignCenter);
@@ -1291,7 +1316,7 @@ QWidget *MainWindow::createControlCard()
     runStopLayout->addStretch(1);
     root->addWidget(runStopPanel);
 
-    auto syncSliderFromRef = [slider, refInputs, minimumInput, maximumInput, currentModeIndex]() {
+    auto syncSliderFromRef = [slider, refInputs, minimumInput, maximumInput, currentModeIndex, modes]() {
         const int index = *currentModeIndex;
         if (index < 0 || index >= refInputs.size() || !refInputs.at(index)) {
             return;
@@ -1303,9 +1328,21 @@ QWidget *MainWindow::createControlCard()
         double value = refInputs.at(index)->text().toDouble(&valueOk);
         double minimum = minimumInput->text().toDouble(&minOk);
         double maximum = maximumInput->text().toDouble(&maxOk);
-        if (!valueOk || !minOk || !maxOk || maximum <= minimum) {
-            return;
+        const auto &mode = modes.at(index);
+        const auto &ref = mode.params.at(mode.refIndex);
+        if (!valueOk || !minOk || !maxOk || !ref.accepts(value)) return;
+        // A typed reference can exceed the initial slider span, but not the output limit.
+        if (ref.outputLimit) {
+            if (value < minimum) {
+                minimum = value;
+                minimumInput->setText(formatDebugValue(minimum, mode.decimals));
+            }
+            if (value > maximum) {
+                maximum = value;
+                maximumInput->setText(formatDebugValue(maximum, mode.decimals));
+            }
         }
+        if (maximum <= minimum) return;
 
         const QSignalBlocker blocker(slider);
         slider->setValue(valueToSlider(value, minimum, maximum));
@@ -1317,7 +1354,11 @@ QWidget *MainWindow::createControlCard()
         std::numeric_limits<double>::quiet_NaN(),
     });
     auto sliderDragAborted = std::make_shared<bool>(false);
-    m_resetDebugSliderState = [slider, minimumInput, maximumInput, modes, currentModeIndex, lastSentSetpoints, sliderDragAborted]() {
+    auto *setpointFlushTimer = new QTimer(card);
+    setpointFlushTimer->setObjectName(QStringLiteral("debugSetpointFlushTimer"));
+    setpointFlushTimer->setSingleShot(true);
+    m_resetDebugSliderState = [slider, minimumInput, maximumInput, modes, currentModeIndex, lastSentSetpoints, sliderDragAborted, setpointFlushTimer]() {
+        setpointFlushTimer->stop();
         for (double &entry : *lastSentSetpoints) {
             entry = std::numeric_limits<double>::quiet_NaN();
         }
@@ -1348,10 +1389,12 @@ QWidget *MainWindow::createControlCard()
             return;
         }
         const QString key = QString::fromLatin1(modes.at(index).params.at(modes.at(index).refIndex).syncKey);
-        registerDebugSync(key, slider, [slider, minimumInput, maximumInput, currentModeIndex, index](double value) {
+        registerDebugSync(key, slider, [slider, minimumInput, maximumInput, currentModeIndex, lastSentSetpoints, setpointFlushTimer, index](double value) {
+            (*lastSentSetpoints)[index] = std::numeric_limits<double>::quiet_NaN();
             if (*currentModeIndex != index) {
                 return;
             }
+            setpointFlushTimer->stop();
             bool minOk = false;
             bool maxOk = false;
             const double minimum = minimumInput->text().toDouble(&minOk);
@@ -1367,12 +1410,19 @@ QWidget *MainWindow::createControlCard()
     registerRefSliderSync(1);
     registerRefSliderSync(2);
 
-    auto sendSetpointFromSlider = [this, slider, minimumInput, maximumInput, modes, currentModeIndex, lastSentSetpoints, setpointSendTimer](bool force) {
-        const int index = *currentModeIndex;
-        if (index < 0 || index >= 3 || index >= modes.size()) {
+    constexpr qint64 SliderSendIntervalMs = 33;
+    auto sendSetpointFromSlider = [this, slider, minimumInput, maximumInput, modes, currentModeIndex, lastSentSetpoints, setpointSendTimer, setpointFlushTimer, sliderDragAborted](bool force) {
+        if (*sliderDragAborted) {
+            setpointFlushTimer->stop();
             return;
         }
-        if (m_deviceModeRaw != index + 1 || m_deviceErrorRaw != 0) {
+        const int index = *currentModeIndex;
+        if (index < 0 || index >= 3 || index >= modes.size()) {
+            setpointFlushTimer->stop();
+            return;
+        }
+        if (m_device.mode() != index + 1 || m_device.error() != 0) {
+            setpointFlushTimer->stop();
             return;
         }
 
@@ -1381,30 +1431,49 @@ QWidget *MainWindow::createControlCard()
         const double minimum = minimumInput->text().toDouble(&minOk);
         const double maximum = maximumInput->text().toDouble(&maxOk);
         if (!minOk || !maxOk || maximum <= minimum) {
+            setpointFlushTimer->stop();
             return;
         }
 
         const auto &mode = modes.at(index);
-        const int paramId = mode.params.at(mode.refIndex).paramId;
+        const auto &reference = mode.params.at(mode.refIndex);
+        if (!reference.accepts(minimum) || !reference.accepts(maximum)) {
+            setpointFlushTimer->stop();
+            return;
+        }
+        const int paramId = reference.paramId;
         if (paramId < 0) {
+            setpointFlushTimer->stop();
             return;
         }
 
         const double value = sliderToValue(slider->value(), minimum, maximum);
-        const double threshold = std::pow(10.0, -mode.decimals);
+        const double threshold = force ? 1e-6 : (std::pow(10.0, -mode.decimals) * 0.5);
         const double lastValue = lastSentSetpoints->at(index);
         if (!std::isnan(lastValue) && std::fabs(lastValue - value) < threshold) {
+            setpointFlushTimer->stop();
             return;
         }
-        if (!force && setpointSendTimer->isValid() && setpointSendTimer->elapsed() < 33) {
-            return;
+        if (!force && setpointSendTimer->isValid()) {
+            const qint64 elapsed = setpointSendTimer->elapsed();
+            if (elapsed < SliderSendIntervalMs) {
+                const int remaining = int(SliderSendIntervalMs - elapsed);
+                if (!setpointFlushTimer->isActive() || setpointFlushTimer->remainingTime() > remaining) {
+                    setpointFlushTimer->start(qMax(1, remaining));
+                }
+                return;
+            }
         }
 
-        if (sendParameterWrite(quint16(paramId), float(value))) {
+        setpointFlushTimer->stop();
+        if (m_device.sendParameterWrite(quint16(paramId), float(value))) {
             (*lastSentSetpoints)[index] = value;
             setpointSendTimer->restart();
         }
     };
+    QObject::connect(setpointFlushTimer, &QTimer::timeout, card, [sendSetpointFromSlider]() {
+        sendSetpointFromSlider(true);
+    });
 
     auto syncRefFromSlider = [slider, refInputs, minimumInput, maximumInput, modes, currentModeIndex, sendSetpointFromSlider, sliderDragAborted]() {
         if (*sliderDragAborted) {
@@ -1426,6 +1495,8 @@ QWidget *MainWindow::createControlCard()
         auto *input = refInputs.at(index);
         const auto &mode = modes.at(index);
         const double value = sliderToValue(slider->value(), minimum, maximum);
+        const auto &ref = mode.params.at(mode.refIndex);
+        if (!ref.accepts(minimum) || !ref.accepts(maximum)) return;
         const QString displayText = formatDebugValue(value, mode.decimals);
         if (input->text() != displayText) {
             const QSignalBlocker blocker(input);
@@ -1435,12 +1506,58 @@ QWidget *MainWindow::createControlCard()
         sendSetpointFromSlider(false);
     };
 
-    auto clampRefToCurrentRange = [syncSliderFromRef, syncRefFromSlider]() {
-        syncSliderFromRef();
-        syncRefFromSlider();
+    // Editing a bound must never send a new command. Stop any pending drag write.
+    auto updateRange = [slider, minimumInput, maximumInput, currentModeIndex, modes, refInputs, setpointFlushTimer](bool reset) {
+        const int index = *currentModeIndex;
+        if (index < 0 || index >= 3) return;
+        const auto &mode = modes.at(index);
+        const auto &ref = mode.params.at(mode.refIndex);
+        setpointFlushTimer->stop();
+        bool okLo = false, okHi = false;
+        double lo = minimumInput->text().toDouble(&okLo);
+        double hi = maximumInput->text().toDouble(&okHi);
+        if (reset || !okLo || !okHi || !std::isfinite(lo) || !std::isfinite(hi)) {
+            lo = mode.minimum;
+            hi = mode.maximum;
+        }
+        if (ref.outputLimit) {
+            lo = std::clamp(lo, ref.lower(), ref.upper());
+            hi = std::clamp(hi, ref.lower(), ref.upper());
+        }
+        if (lo >= hi) {
+            lo = ref.outputLimit ? std::max(mode.minimum, ref.lower()) : mode.minimum;
+            hi = ref.outputLimit ? std::min(mode.maximum, ref.upper()) : mode.maximum;
+        }
+        if (lo == hi) lo = hi = 0.0; // Speed Output Limit = 0, avoid displaying -0.00.
+        minimumInput->setText(formatDebugValue(lo, mode.decimals));
+        maximumInput->setText(formatDebugValue(hi, mode.decimals));
+        slider->setEnabled(hi > lo);
+        const QSignalBlocker blocker(slider);
+        slider->setValue(valueToSlider(refInputs.at(index)->text().toDouble(), lo, hi));
     };
+    auto bindLimit = [&](int i, const QString &key, std::shared_ptr<double> limit) {
+        registerDebugSync(key, slider, [=](double raw) {
+            if (!std::isfinite(raw) || raw < 0.0 || raw > (i == 0 ? 40.0 : 400.0)) return;
+            *limit = std::round(raw * 100.0) / 100.0;
+            auto *input = refInputs.at(i);
+            const double value = input->text().toDouble();
+            if (std::abs(value) > *limit) {
+                const QSignalBlocker blocker(input);
+                input->setText(formatDebugValue(std::clamp(value, -*limit, *limit), 2));
+                resizeDebugInputToText(input);
+            }
+            (*lastSentSetpoints)[i] = std::numeric_limits<double>::quiet_NaN();
+            if (*currentModeIndex == i) {
+                if (slider->isSliderDown()) *sliderDragAborted = true;
+                updateRange(false);
+            }
+        });
+    };
+    bindLimit(0, QStringLiteral("current output limit"), currentLimit);
+    bindLimit(1, QStringLiteral("speed output limit"), speedLimit);
 
     auto applyMode = [=](int index) {
+        setpointFlushTimer->stop();
         *currentModeIndex = index;
         pages->setCurrentIndex(index);
 
@@ -1458,11 +1575,9 @@ QWidget *MainWindow::createControlCard()
             return;
         }
 
-        minimumInput->setText(formatDebugValue(modes.at(index).minimum, modes.at(index).decimals));
-        maximumInput->setText(formatDebugValue(modes.at(index).maximum, modes.at(index).decimals));
         unitLabel->setText(QString::fromUtf8(modes.at(index).sliderUnit));
+        updateRange(true);
         syncSliderFromRef();
-        syncRefFromSlider();
     };
 
     for (int i = 0; i < tabButtons.size(); ++i) {
@@ -1493,7 +1608,8 @@ QWidget *MainWindow::createControlCard()
             bool maxOk = false;
             const double minimum = minimumInput->text().toDouble(&minOk);
             const double maximum = maximumInput->text().toDouble(&maxOk);
-            if (minOk && maxOk && maximum > minimum) {
+            const auto &ref = modes.at(index).params.at(modes.at(index).refIndex);
+            if (minOk && maxOk && maximum > minimum && ref.accepts(minimum) && ref.accepts(maximum)) {
                 const double value = sliderToValue(slider->value(), minimum, maximum);
                 const char *syncKey = modes.at(index).params.at(modes.at(index).refIndex).syncKey;
                 if (syncKey[0] != '\0') {
@@ -1503,11 +1619,11 @@ QWidget *MainWindow::createControlCard()
         }
         sendSetpointFromSlider(true);
     });
-    QObject::connect(minimumInput, &QLineEdit::editingFinished, card, clampRefToCurrentRange);
-    QObject::connect(maximumInput, &QLineEdit::editingFinished, card, clampRefToCurrentRange);
+    QObject::connect(minimumInput, &QLineEdit::editingFinished, card, [updateRange]() { updateRange(false); });
+    QObject::connect(maximumInput, &QLineEdit::editingFinished, card, [updateRange]() { updateRange(false); });
     for (auto *input : refInputs) {
         if (input) {
-            QObject::connect(input, &QLineEdit::editingFinished, card, clampRefToCurrentRange);
+            QObject::connect(input, &QLineEdit::editingFinished, card, syncSliderFromRef);
         }
     }
 

@@ -15,9 +15,13 @@ $qtTls = 'D:\Qt\6.5.3\mingw_64\plugins\tls'
 $mingwBin = 'D:\Qt\Tools\mingw1120_64\bin'
 
 New-Item -ItemType Directory -Force -Path $portable | Out-Null
-if (Test-Path -LiteralPath $releaseExe) {
-    Copy-Item -LiteralPath $releaseExe -Destination (Join-Path $portable 'Vector_Link.exe') -Force
+$releaseKit = Join-Path (Split-Path -Parent $releaseExe) 'Vector_Link_AI_Kit.zip'
+$kit = Join-Path $root 'outputs\Vector_Link_AI_Kit.zip'
+if (!(Test-Path -LiteralPath $releaseExe) -or !(Test-Path -LiteralPath $releaseKit)) {
+    throw 'Build Release with its embedded AI Kit before packaging.'
 }
+Copy-Item -LiteralPath $releaseExe -Destination (Join-Path $portable 'Vector_Link.exe') -Force
+Copy-Item -LiteralPath $releaseKit -Destination $kit -Force
 if (Test-Path -LiteralPath $qtBin) {
     foreach ($dll in @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6SerialPort.dll', 'Qt6PrintSupport.dll', 'Qt6Network.dll')) {
         $src = Join-Path $qtBin $dll
@@ -121,14 +125,12 @@ $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (!(Test-Path -LiteralPath $csc)) {
     throw "C# compiler is missing: $csc"
 }
-if (Test-Path -LiteralPath $desktopExe) {
-    Remove-Item -LiteralPath $desktopExe -Force
-}
+$launcher = Join-Path $root 'outputs\Vector_Link.exe'
 $arguments = @(
     '/nologo',
     '/target:winexe',
     '/platform:x64',
-    "/out:$desktopExe",
+    "/out:$launcher",
     "/win32icon:$iconPath",
     "/resource:$payloadZip,Vector_Link_payload.zip",
     '/reference:System.IO.Compression.dll',
@@ -136,10 +138,12 @@ $arguments = @(
     $launcherSource
 )
 & $csc @arguments
-if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $desktopExe)) {
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $launcher)) {
     throw "Launcher compilation failed."
 }
 
+& (Join-Path $PSScriptRoot 'test_mcp_launcher.ps1') -Executable $launcher
+Copy-Item -LiteralPath $launcher -Destination $desktopExe -Force
 $cmakeContent = Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw -Encoding UTF8
 $version = '2026.11.0'
 if ($cmakeContent -match 'project\s*\(\s*Vector_Link\s+VERSION\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)') {
@@ -155,10 +159,15 @@ $manifest = [ordered]@{
     download_url = "https://github.com/VarlarMorghulis/Vector_Link/releases/download/v$version/Vector_Link.exe"
     sha256       = $sha256
     size         = [int64]$exeItem.Length
-    notes        = "## Vector Link v$version`n- 常规稳定性与功能更新"
+    notes        = "## Vector Link v$version`n- 统一参数、调试和串口选择器的下拉样式`n- 使用圆角列表、灰色高亮和当前选项勾选标记"
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 4
 [System.IO.File]::WriteAllText($latestJson, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
 
-Get-Item $iconPath, $payloadZip, $latestJson, $desktopExe |
+$sums = Join-Path $root 'outputs\SHA256SUMS.txt'
+$checks = foreach ($file in @($launcher, $kit, $latestJson)) {
+    (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + (Split-Path -Leaf $file)
+}
+[IO.File]::WriteAllLines($sums, [string[]]$checks, [Text.Encoding]::ASCII)
+Get-Item $iconPath, $payloadZip, $latestJson, $kit, $sums, $desktopExe |
     Select-Object FullName, Length, LastWriteTime

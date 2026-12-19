@@ -64,6 +64,9 @@ public:
                           double rightTick = 1.0);
     void setAutoScaleMinimumTickScale(double leftScale, double rightScale = -1.0);
     void setAvailableChannels(const QList<PlotChannel> &channels);
+    void addChannel(const PlotChannel &channel);
+    void removeChannel(const QString &key);
+    void updateChannelStyle(const PlotChannel &channel);
     void setEnabledChannels(const QStringList &channels);
     QStringList enabledChannels() const;
     QVector<WaveformCsv::Sample> channelSnapshot(const QString &name, double minimumTime) const;
@@ -98,6 +101,7 @@ private:
     QSharedPointer<QCPAxisTickerFixed> m_xTicker;
     QSharedPointer<QCPAxisTicker> m_leftTicker;
     QSharedPointer<QCPAxisTicker> m_rightTicker;
+    bool m_physicalRight = false;
     bool m_hasRightAxis = false;
     bool m_autoScaleEnabled = true;
     bool m_horizontalZoomEnabled = true;

@@ -128,6 +128,23 @@ FirmwareUpdater::FirmwareUpdater(QSerialPort *serial, QObject *parent)
     m_presenceCheckTimer.invalidate();
 }
 
+bool FirmwareUpdater::inspectHexFile(const QString &path, FirmwareImageInfo *info, QString *errorMessage)
+{
+    FirmwareImage image;
+    if (!parseHexFile(path, &image, errorMessage)) {
+        return false;
+    }
+    if (info) {
+        info->baseAddress = image.baseAddress;
+        info->maxImageBytes = AppImageEnd - AppBase;
+        info->imageBytes = quint32(image.data.size());
+        info->crc32 = image.crc32;
+        info->initialSp = image.initialSp;
+        info->resetHandler = image.resetHandler;
+    }
+    return true;
+}
+
 bool FirmwareUpdater::uploadHexFile(const QString &path, QString *errorMessage)
 {
     FirmwareImage image;
@@ -246,7 +263,7 @@ void FirmwareUpdater::cancel()
     m_cancelled = true;
 }
 
-bool FirmwareUpdater::parseHexFile(const QString &path, FirmwareImage *image, QString *errorMessage) const
+bool FirmwareUpdater::parseHexFile(const QString &path, FirmwareImage *image, QString *errorMessage)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -368,6 +385,8 @@ bool FirmwareUpdater::parseHexFile(const QString &path, FirmwareImage *image, QS
     image->baseAddress = AppBase;
     image->data = data;
     image->crc32 = crc32(data);
+    image->initialSp = msp;
+    image->resetHandler = reset;
     return true;
 }
 

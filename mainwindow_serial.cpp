@@ -1,4 +1,5 @@
 ﻿#include "mainwindow.h"
+#include "channelwidgets.h"
 
 #include "styledmessagedialog.h"
 
@@ -30,7 +31,7 @@ QWidget *MainWindow::createSerialPanel()
     layout->setHorizontalSpacing(8);
     layout->setVerticalSpacing(8);
 
-    m_portCombo = new QComboBox(card);
+    m_portCombo = ChannelUi::combo("portCombo", card);
     m_portCombo->setMinimumWidth(160);
     m_portCombo->setMaximumWidth(180);
     m_portCombo->setMinimumHeight(22);
@@ -151,11 +152,11 @@ void MainWindow::toggleSerial()
 
     m_expectedSerialClose = false;
     m_serialDisconnectWarningShown = false;
-    m_paramRxBuffer.clear();
-    m_paramResponses.clear();
-    m_statusPollPending = false;
+    m_device.resetTransport();
     updateSerialState(true);
-    readDeviceStatus();
+    syncParameterFromDevice(0x0117, QStringLiteral("current output limit"));
+    syncParameterFromDevice(0x011B, QStringLiteral("speed output limit"));
+    m_device.readDeviceStatus();
     if (m_statusPollTimer) {
         m_statusPollTimer->start();
     }
@@ -196,6 +197,7 @@ void MainWindow::updateSerialState(bool connected)
     m_portCombo->setEnabled(!connected);
     updateDebugRunStopState();
     updateWaveControlStates();
+    refreshFirmwareUiState();
 }
 
 void MainWindow::closeSerialPort(bool expectedClose, bool requestMotorDisable)
@@ -212,10 +214,10 @@ void MainWindow::closeSerialPort(bool expectedClose, bool requestMotorDisable)
         m_serial->isOpen() &&
         !m_firmwareUploadActive) {
         float confirmedMode = 0.0f;
-        (void)sendParameterWriteConfirmed(0x0000, 0.0f, &confirmedMode);
+        (void)m_device.sendParameterWriteConfirmed(0x0000, 0.0f, &confirmedMode);
         if (m_serial->isOpen()) {
-            sendParameterWrite(0x0135, 0.0f);
-            sendParameterWrite(0x0129, 0.0f);
+            m_device.sendParameterWrite(0x0135, 0.0f);
+            m_device.sendParameterWrite(0x0129, 0.0f);
             m_serial->flush();
         }
     }
@@ -229,10 +231,8 @@ void MainWindow::closeSerialPort(bool expectedClose, bool requestMotorDisable)
     if (m_statusPollTimer) {
         m_statusPollTimer->stop();
 	}
-    m_paramResponses.clear();
-    m_statusPollPending = false;
-    m_deferredSetpointZeroPending = false;
-    applyDeviceStatus(0, 0);
+    m_device.resetTransport();
+    m_device.applyDeviceStatus(0, 0);
     if (wasConnected || !expectedClose) {
         resetCurrentSpeedSetpoints(false);
     }
@@ -262,9 +262,6 @@ void MainWindow::handleUnexpectedSerialDisconnect()
     }
 
     closeSerialPort(false);
-    m_paramRxBuffer.clear();
-    m_paramResponses.clear();
-    m_statusPollPending = false;
 
     if (m_serialDisconnectWarningShown) {
         return;

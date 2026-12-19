@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(Vector_Link VERSION 2026.11.0 LANGUAGES CXX RC)
+project(Vector_Link VERSION 2026.12.4 LANGUAGES CXX RC)
 
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
@@ -53,22 +53,58 @@ unset(_vector_link_prefix)
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets SerialPort PrintSupport Network)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets SerialPort PrintSupport Network)
 
+set(DEVICE_SOURCES
+        devicesession.cpp
+        devicesession.h
+        waveformstream.cpp
+        waveformstream.h
+        vectorlinkprotocol.cpp
+        vectorlinkprotocol.h
+)
+
+# One source for offline help, MCP resources and the distributable skill.
+set(ai_kit "${CMAKE_CURRENT_BINARY_DIR}/Vector_Link_AI_Kit.zip")
+file(GLOB_RECURSE kit_files CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "mcp/*.md" "mcp/*.json" "mcp/*.toml" "mcp/*.ps1")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${kit_files})
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cf "${ai_kit}" --format=zip -- ${kit_files}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE kit_result)
+if(NOT kit_result EQUAL 0)
+    message(FATAL_ERROR "Could not package Vector Link AI Kit")
+endif()
+configure_file(resources/agent.qrc.in agent.qrc @ONLY)
+
 set(PROJECT_SOURCES
         main.cpp
         appupdater.cpp
         appupdater.h
         releasenotesdialog.cpp
         releasenotesdialog.h
+        onboardingoverlay.cpp
+        onboardingoverlay.h
         firmwareupdater.cpp
         firmwareupdater.h
         firmwareprogressbar.cpp
         firmwareprogressbar.h
-        vectorlinkprotocol.cpp
-        vectorlinkprotocol.h
+        ${DEVICE_SOURCES}
         sweepplan.cpp
         sweepplan.h
         parameter_catalog.cpp
         parameter_catalog.h
+        mathchannel.cpp
+        mathchannel.h
+        mainwindow_math.cpp
+        channelwidgets.h
+        channelwidgets.cpp
+        mainwindow_ai.cpp
+        mainwindow_tools.cpp
+        mainwindow_controls.cpp
+        modefields.h
+        aipolicy.h
+        mcpbridge.cpp
+        mcpbridge.h
+        gainproposal.cpp
+        gainproposal.h
         mainwindow.cpp
         mainwindow.h
         mainwindow_analysis.cpp
@@ -93,11 +129,14 @@ set(PROJECT_SOURCES
         uiiconutils.h
         styledmessagedialog.cpp
         styledmessagedialog.h
+        pilltooltip.cpp
+        pilltooltip.h
         third_party/qcustomplot/qcustomplot.cpp
         third_party/qcustomplot/qcustomplot.h
         splashscreen.cpp
         splashscreen.h
         resources/resources.qrc
+        "${CMAKE_CURRENT_BINARY_DIR}/agent.qrc"
 )
 
 if(WIN32)
@@ -128,6 +167,14 @@ else()
 endif()
 
 target_compile_definitions(Vector_Link PRIVATE VECTOR_LINK_VERSION="${PROJECT_VERSION}")
+
+# A long-lived --mcp process can keep the Windows linker output mapped.
+if(WIN32)
+    add_custom_command(TARGET Vector_Link PRE_LINK
+        COMMAND "${CMAKE_COMMAND}" "-Dtarget=$<TARGET_FILE:Vector_Link>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare_link.cmake"
+        VERBATIM)
+endif()
 
 target_link_libraries(Vector_Link PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
@@ -166,6 +213,12 @@ endif()
 option(BUILD_TESTING "Build Vector Link regression tests" OFF)
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(devicesession_test tests/devicesession_test.cpp ${DEVICE_SOURCES}
+        mathchannel.cpp mathchannel.h gainproposal.cpp gainproposal.h parameter_catalog.cpp)
+    target_link_libraries(devicesession_test PRIVATE Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::SerialPort)
+    target_include_directories(devicesession_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME devicesession_test COMMAND devicesession_test)
+
     add_executable(appupdater_test
         tests/appupdater_test.cpp
         appupdater.cpp
@@ -255,6 +308,7 @@ if(BUILD_TESTING)
 
     add_executable(hidpi_icon_test
         tests/hidpi_icon_test.cpp
+        tests/ai_integration_test.cpp
         ${SETPOINT_TEST_SOURCES}
     )
     target_compile_definitions(hidpi_icon_test PRIVATE VECTOR_LINK_VERSION="${PROJECT_VERSION}")
@@ -265,6 +319,11 @@ if(BUILD_TESTING)
         Qt${QT_VERSION_MAJOR}::Network
     )
     target_include_directories(hidpi_icon_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    foreach(_scale IN ITEMS 1.0 1.25 1.5 2.0)
+        add_test(NAME ai_ui_${_scale} COMMAND hidpi_icon_test -platform offscreen --ai-test)
+        set_tests_properties(ai_ui_${_scale} PROPERTIES RUN_SERIAL TRUE TIMEOUT 90
+            ENVIRONMENT "QT_QPA_PLATFORM_PLUGIN_PATH=${_bode_qt_platforms};QT_SCALE_FACTOR=${_scale}")
+    endforeach()
     foreach(_icon_scale IN ITEMS 1.0 1.25 1.5 2.0)
         add_test(NAME hidpi_icon_${_icon_scale} COMMAND hidpi_icon_test -platform offscreen)
         set_tests_properties(hidpi_icon_${_icon_scale} PROPERTIES

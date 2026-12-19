@@ -1,3 +1,5 @@
+#include <limits>
+#include <utility>
 #include "plotwidget.h"
 
 #include "third_party/qcustomplot/qcustomplot.h"
@@ -30,7 +32,7 @@ AxisPlotWidget::AxisPlotWidget(QWidget *parent)
     layout->addWidget(m_plot);
 
     m_plot->setBackground(QColor("#ffffff"));
-    m_plot->setMinimumSize(0, 0);
+    m_plot->setMinimumSize(1, 1);
     m_plot->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     m_plot->axisRect()->setBackground(QColor("#ffffff"));
     // Keep all waveform plot rectangles aligned. The first plot needs the
@@ -93,7 +95,7 @@ void AxisPlotWidget::setAxisInfo(const QString &title,
     const QString leftLabel = unit.isEmpty() ? title.toLower()
                                              : QStringLiteral("%1 (%2)").arg(title.toLower(), unit);
     m_plot->yAxis->setLabel(leftLabel);
-    m_hasRightAxis = !rightTitle.isEmpty();
+    m_physicalRight = m_hasRightAxis = !rightTitle.isEmpty();
     m_plot->yAxis2->setVisible(m_hasRightAxis);
     if (m_hasRightAxis) {
         m_plot->yAxis2->setLabel(rightUnit.isEmpty()
@@ -136,24 +138,54 @@ void AxisPlotWidget::setAutoScaleMinimumTickScale(double leftScale, double right
 
 void AxisPlotWidget::setAvailableChannels(const QList<PlotChannel> &channels)
 {
-    m_availableChannels = channels;
+    m_availableChannels.clear();
     m_graphs.clear();
     m_plot->clearGraphs();
+    for (const auto &channel : channels) addChannel(channel);
+}
 
-    for (const PlotChannel &channel : channels) {
-        QCPGraph *graph = channel.rightAxis
-            ? m_plot->addGraph(m_plot->xAxis, m_plot->yAxis2)
-            : m_plot->addGraph(m_plot->xAxis, m_plot->yAxis);
-        graph->setName(channel.label);
-        graph->setPen(QPen(channel.color, 1.0));
-        graph->setAdaptiveSampling(true);
-        graph->setVisible(false);
-        m_graphs.insert(channel.name, graph);
+void AxisPlotWidget::addChannel(const PlotChannel &channel)
+{
+    m_availableChannels.append(channel);
+    auto *graph = m_plot->addGraph(m_plot->xAxis, channel.rightAxis ? m_plot->yAxis2 : m_plot->yAxis);
+    graph->setName(channel.label);
+    graph->setPen(QPen(channel.color, 1.0));
+    graph->setAdaptiveSampling(true);
+    graph->setVisible(false);
+    m_graphs.insert(channel.name, graph);
+}
+
+void AxisPlotWidget::updateChannelStyle(const PlotChannel &channel)
+{
+    auto *graph = m_graphs.value(channel.name);
+    if (!graph) return;
+    for (auto &entry : m_availableChannels) {
+        if (entry.name != channel.name) continue;
+        entry.label = channel.label;
+        entry.color = channel.color;
+        graph->setName(entry.label);
+        QPen pen = graph->pen();
+        pen.setColor(entry.color);
+        graph->setPen(pen);
+        queueReplot();
+        break;
     }
+}
+
+void AxisPlotWidget::removeChannel(const QString &key)
+{
+    if (auto *graph = m_graphs.take(key)) m_plot->removeGraph(graph);
+    for (int i = m_availableChannels.size()-1; i >= 0; --i)
+        if (m_availableChannels[i].name == key) m_availableChannels.removeAt(i);
+    m_enabledChannels.removeAll(key);
 }
 
 void AxisPlotWidget::setEnabledChannels(const QStringList &channels)
 {
+    m_hasRightAxis = m_physicalRight;
+    for (const auto &ch : std::as_const(m_availableChannels))
+        if (ch.rightAxis && channels.contains(ch.name)) m_hasRightAxis = true;
+    m_plot->yAxis2->setVisible(m_hasRightAxis);
     m_enabledChannels = channels;
     for (auto it = m_graphs.cbegin(); it != m_graphs.cend(); ++it) {
         it.value()->setVisible(channels.contains(it.key()));
@@ -174,7 +206,7 @@ QVector<WaveformCsv::Sample> AxisPlotWidget::channelSnapshot(const QString &name
     const auto data = graph->data();
     result.reserve(data->size());
     for (auto it = data->constBegin(); it != data->constEnd(); ++it) {
-        if (it->key >= minimumTime) result.append({it->key, it->value});
+        if (it->key >= minimumTime && qIsFinite(it->value)) result.append({it->key, it->value});
     }
     return result;
 }
@@ -207,18 +239,25 @@ PlotAppendResult AxisPlotWidget::appendSamples(const QHash<QString, PlotSeriesBa
         }
 
         graph->addData(seriesIt->keys, seriesIt->values, true);
-        const auto bounds = std::minmax_element(seriesIt->values.cbegin(), seriesIt->values.cend());
+        double low = std::numeric_limits<double>::infinity(), high = -low;
+        for (double v : seriesIt->values) {
+            if (qIsFinite(v)) {
+                low = qMin(low,v);
+                high = qMax(high,v);
+            }
+        }
+        if (low > high) continue;
         const bool rightAxis = graph->valueAxis() == m_plot->yAxis2;
         bool &haveValues = rightAxis ? haveRight : haveLeft;
         double &lower = rightAxis ? rightLower : leftLower;
         double &upper = rightAxis ? rightUpper : leftUpper;
         if (!haveValues) {
-            lower = *bounds.first;
-            upper = *bounds.second;
+            lower = low;
+            upper = high;
             haveValues = true;
         } else {
-            lower = qMin(lower, *bounds.first);
-            upper = qMax(upper, *bounds.second);
+            lower = qMin(lower, low);
+            upper = qMax(upper, high);
         }
     }
 

@@ -3,6 +3,7 @@
 #include "waveformuistyle.h"
 #include "third_party/qcustomplot/qcustomplot.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QFrame>
 #include <QMouseEvent>
@@ -87,12 +88,18 @@ int main(int argc, char **argv)
     auto *button = widget.findChild<QToolButton *>(QStringLiteral("bodeCursorButton"));
     auto *frame = widget.findChild<QFrame *>(QStringLiteral("bodePlotFrame"));
     require(button && frame, "Missing cursor button or plot frame");
+    auto *loopToggle = widget.findChild<QAbstractButton *>(QStringLiteral("bodeLoopModeToggle"));
+    require(loopToggle != nullptr && !loopToggle->isChecked() && !widget.openLoopMode(),
+            "Loop mode toggle must default to Close Loop");
+    require(loopToggle->mapTo(&widget, QPoint()).x() == 0,
+            "Loop mode toggle is not at toolbar left edge");
     auto *saveButton = widget.findChild<QToolButton *>(QStringLiteral("bodeSaveButton"));
     require(saveButton && !saveButton->isEnabled(), "Export must start disabled");
     require(saveButton->size() == button->size() && saveButton->iconSize() == button->iconSize(),
             "Export button geometry differs from waveform controls");
     require(!saveButton->icon().isNull(), "Missing save resource");
-    require(saveButton->mapTo(&widget, QPoint()).x() == 0, "Export button is not at toolbar left edge");
+    require(saveButton->mapTo(&widget, QPoint()).x() > loopToggle->mapTo(&widget, QPoint()).x(),
+            "Export button must sit to the right of loop mode toggle");
     bool requested = false;
     QObject::connect(&widget, &BodePlotWidget::exportRequested, &widget, [&]() { requested = true; });
     widget.setExportEnabled(true);
@@ -272,11 +279,17 @@ int main(int argc, char **argv)
     }
     widget.setPlan(1, 1000);
     widget.beginSweep();
-    widget.addPoint(1, 0, -2);
-    widget.addPoint(10, -0.5, -15);
-    widget.addPoint(100, -3, -45);
-    widget.addPoint(1000, -20, -100);
+    widget.addPoint(1, 0, -2, 0);
+    widget.addPoint(10, -0.5, -15, 0);
+    widget.addPoint(100, -3, -45, 0x01);
+    widget.addPoint(1000, -20, -100, 0);
     widget.finishSweep();
+    require(widget.saturatedPointCount() == 1, "Expected 1 saturated point");
+    loopToggle->click();
+    require(widget.openLoopMode() && loopToggle->isChecked(), "Loop toggle failed to switch to Open Loop");
+    render(widget, plots);
+    loopToggle->click();
+    require(!widget.openLoopMode() && !loopToggle->isChecked(), "Loop toggle failed to switch back to Close Loop");
     widget.resize(1200, 800);
     render(widget, plots);
     require(phase->yAxis->label() == QStringLiteral("degree"), "Incorrect phase unit");

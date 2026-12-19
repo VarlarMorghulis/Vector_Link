@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "pilltooltip.h"
 #include "uiiconutils.h"
 
 #include <QApplication>
@@ -107,6 +108,7 @@ QPushButton *MainWindow::makeButton(const QString &text, bool primary)
 
 void MainWindow::styleApp()
 {
+    PillToolTip::install(qApp);
     qApp->setStyleSheet(R"(
         QMainWindow, QWidget {
             background: #ffffff;
@@ -173,135 +175,261 @@ void MainWindow::styleApp()
             border-radius: 0;
         }
         #firmwarePanel {
-            background: transparent;
+            background: #ffffff;
             border: none;
             border-radius: 0;
         }
-        #firmwareBody {
+        QFrame#firmwareCard {
             background: #ffffff;
-            border: 1px solid #d1d5db;
-            border-radius: 7px;
+            border: 1px solid #e7e7e7;
+            border-radius: 14px;
         }
-        #firmwareListBlock {
-            background: transparent;
+        QFrame#firmwareDivider {
+            background: #eeeeee;
             border: none;
+            min-height: 1px;
+            max-height: 1px;
         }
-        #firmwareLoadProgress, #firmwareUploadProgress {
-            border: none;
-            border-radius: 4px;
-            background: #ffffff;
-            color: #111827;
-            min-height: 26px;
-            text-align: center;
-            font-weight: 600;
-        }
-        #firmwareLoadProgress::chunk, #firmwareUploadProgress::chunk {
-            background: #111827;
-            border-radius: 4px;
-        }
-        #firmwareListTitle {
+        QLabel#firmwareSectionTitle {
             background: transparent;
-            color: #111827;
+            color: #202020;
             font-size: 15px;
-            font-weight: 700;
+            font-weight: 600;
+            padding-left: 3px;
+        }
+        QLabel#firmwareFieldLabel {
+            background: transparent;
+            color: #737373;
+            font-size: 12px;
+        }
+        QLabel#firmwareFieldValue {
+            background: transparent;
+            color: #202020;
+            font-size: 13px;
+            font-weight: 500;
+        }
+        QLabel#firmwareFieldValue[tone="error"] {
+            color: #b91c1c;
+            font-weight: 400;
+        }
+        QLabel#firmwareVerifyBadge,
+        QLabel#firmwareDeviceBadge {
+            border-radius: 9px;
+            padding: 3px 10px;
+            font-size: 12px;
+            font-weight: 500;
+            background: #f3f3f3;
+            color: #626262;
+        }
+        QLabel#firmwareVerifyBadge[state="ok"],
+        QLabel#firmwareDeviceBadge[state="ok"] {
+            background: #e2f6e9;
+            color: #205f42;
+        }
+        QLabel#firmwareVerifyBadge[state="error"] {
+            background: #fef2f2;
+            color: #b91c1c;
+        }
+        QPushButton#firmwareIconAction {
+            background: transparent;
+            border: none;
+            border-radius: 8px;
             padding: 0;
         }
-        QListWidget#firmwareList {
-            background: #ffffff;
-            border: 1px solid #d1d5db;
-            border-radius: 7px;
-            padding: 4px;
-            outline: none;
+        QPushButton#firmwareIconAction:hover {
+            background: #f2f2f2;
         }
-        QListWidget#firmwareList::item {
-            min-height: 28px;
-            margin: 3px 2px;
-            padding: 4px 10px 4px 14px;
-            border: 1px solid transparent;
-            border-radius: 0;
-            background: #ffffff;
-            color: #111827;
-        }
-        QListWidget#firmwareList::item:selected {
-            background: #ffffff;
-            color: #111827;
-            border: 1px solid #111827;
-            border-left: 7px solid #111827;
-            border-radius: 0;
-        }
-        QPushButton[firmwareIconButton="true"] {
-            border: 1px solid #d1d5db;
-            border-radius: 4px;
+        QPushButton#firmwareIconAction:disabled {
             background: transparent;
+        }
+        QPushButton#firmwareRowRemove {
+            background: transparent;
+            border: none;
+            border-radius: 6px;
             padding: 0;
         }
-        QPushButton[firmwareIconButton="true"]:hover {
+        QPushButton#firmwareRowRemove:hover {
+            background: #e9e9e9;
+        }
+        QFrame#firmwareItemRow {
             background: transparent;
-        }
-        QPushButton#firmwareSecondaryButton {
-            background: transparent;
-        }
-        QPushButton#firmwareSecondaryButton:hover {
-            background: transparent;
-        }
-        QFrame#settingsGroupBox {
-            background: #ffffff;
-            border: 1px solid #d1d5db;
-            border-radius: 7px;
-        }
-        QLabel#settingsGroupTitle {
-            background: transparent;
-            font-size: 13px;
-            font-weight: 700;
-        }
-        QLabel#settingsItemLabel, QLabel#settingsVersionValue {
-            background: transparent;
-            font-size: 13px;
-        }
-        QLineEdit#settingsDirectoryInput {
-            background: #ffffff;
-            border: 1px solid #d7e0ec;
-            border-radius: 4px;
-            padding: 0 8px;
-        }
-        QPushButton#settingsBrowseButton {
-            background: #ffffff;
-            border: 1px solid #d1d5db;
-            border-radius: 4px;
-            padding: 0 12px;
-        }
-        QPushButton#settingsBrowseButton:hover {
-            border-color: #1E503C;
-        }
-        QFrame#versionUpdateCard {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
+            border: none;
             border-radius: 10px;
         }
+        QFrame#firmwareItemRow:hover {
+            background: #f8f8f8;
+        }
+        QFrame#firmwareItemRow[selected="true"] {
+            background: #f4f4f5;
+        }
+        QLabel#firmwareItemTitle {
+            background: transparent;
+            color: #1c1c1c;
+            font-size: 13px;
+            font-weight: 500;
+        }
+        QLabel#firmwareItemSub {
+            background: transparent;
+            color: #737373;
+            font-size: 11px;
+        }
+        QLabel#firmwareItemSub[tone="error"] {
+            color: #b91c1c;
+        }
+        QLabel#firmwareItemTag {
+            background: #ebebec;
+            color: #52525b;
+            border-radius: 7px;
+            padding: 2px 8px;
+            font-size: 11px;
+            font-weight: 500;
+        }
+        QLabel#firmwareItemTag[kind="local"] {
+            background: #eef2ff;
+            color: #3730a3;
+        }
+        QLabel#firmwareStatusLabel {
+            background: transparent;
+            color: #303030;
+            font-size: 12px;
+        }
+        QLabel#firmwareStatusLabel[tone="muted"] {
+            color: #737373;
+        }
+        QLabel#firmwareStatusLabel[tone="ok"] {
+            color: #205f42;
+        }
+        QLabel#firmwareStatusLabel[tone="error"] {
+            color: #b91c1c;
+        }
+        QLabel#firmwarePercentLabel {
+            background: transparent;
+            color: #52525b;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        QProgressBar#firmwareSlimProgress {
+            border: none;
+            border-radius: 3px;
+            background: #eeeeee;
+            min-height: 6px;
+            max-height: 6px;
+        }
+        QProgressBar#firmwareSlimProgress::chunk {
+            background: #212121;
+            border-radius: 3px;
+        }
+        QProgressBar#firmwareSlimProgress[tone="ok"]::chunk {
+            background: #205f42;
+        }
+        QProgressBar#firmwareSlimProgress[tone="error"]::chunk {
+            background: #dc2626;
+        }
+        QPushButton#firmwareFlashBtn {
+            background: #212121;
+            color: #ffffff;
+            border: none;
+            border-radius: 9px;
+            padding: 0 16px;
+            font-size: 13px;
+            font-weight: 600;
+            min-height: 34px;
+            max-height: 34px;
+        }
+        QPushButton#firmwareFlashBtn:hover {
+            background: #3f3f46;
+        }
+        QPushButton#firmwareFlashBtn:disabled {
+            background: #e5e7eb;
+            color: #9ca3af;
+        }
+        QPushButton#firmwareStopBtn {
+            background: #f3f3f3;
+            border: none;
+            border-radius: 9px;
+            padding: 0;
+            min-width: 34px;
+            max-width: 34px;
+            min-height: 34px;
+            max-height: 34px;
+        }
+        QPushButton#firmwareStopBtn:hover {
+            background: #e6e6e6;
+        }
+        QPushButton#firmwareStopBtn:disabled {
+            background: #f7f7f7;
+        }
+        QLabel#firmwareNoticeLabel {
+            background: transparent;
+            color: #818184;
+            font-size: 12px;
+            padding-left: 3px;
+        }
+        QScrollArea#aiScroll QScrollBar:vertical, QScrollArea#settingsScroll QScrollBar:vertical,
+        QScrollArea#firmwareScroll QScrollBar:vertical {
+            background: transparent; width: 8px; margin: 1px;
+        }
+        QScrollArea#aiScroll QScrollBar::handle:vertical, QScrollArea#settingsScroll QScrollBar::handle:vertical,
+        QScrollArea#firmwareScroll QScrollBar::handle:vertical {
+            background: #d6d6d6; min-height: 32px; border-radius: 3px;
+        }
+        QScrollArea#aiScroll QScrollBar::handle:vertical:hover, QScrollArea#settingsScroll QScrollBar::handle:vertical:hover,
+        QScrollArea#firmwareScroll QScrollBar::handle:vertical:hover {
+            background: #a2a2a2;
+        }
+        QScrollArea#aiScroll QScrollBar::add-line:vertical, QScrollArea#aiScroll QScrollBar::sub-line:vertical,
+        QScrollArea#settingsScroll QScrollBar::add-line:vertical, QScrollArea#settingsScroll QScrollBar::sub-line:vertical,
+        QScrollArea#firmwareScroll QScrollBar::add-line:vertical, QScrollArea#firmwareScroll QScrollBar::sub-line:vertical {
+            height: 0; border: none; background: transparent;
+        }
+        QScrollArea#aiScroll QScrollBar::add-page:vertical, QScrollArea#aiScroll QScrollBar::sub-page:vertical,
+        QScrollArea#settingsScroll QScrollBar::add-page:vertical, QScrollArea#settingsScroll QScrollBar::sub-page:vertical,
+        QScrollArea#firmwareScroll QScrollBar::add-page:vertical, QScrollArea#firmwareScroll QScrollBar::sub-page:vertical {
+            background: transparent;
+        }
+        QFrame#settingsGroupBox, QFrame#versionUpdateCard {
+            background: white; border: 1px solid #e7e7e7; border-radius: 14px;
+        }
+        QFrame#settingsDivider { background:#eeeeee; border:none; }
+        QLabel#settingsGroupTitle {
+            background: transparent; color: #202020; font-size: 15px; font-weight: 600; padding-left: 3px;
+        }
+        QLabel#settingsItemLabel, QLabel#settingsVersionValue {
+            background: transparent; color: #252525; font-size: 13px;
+        }
+        QLineEdit#settingsDirectoryInput {
+            background: transparent; color: #686868; border: none; padding: 0 6px;
+        }
+        QPushButton#settingsBrowseButton, QPushButton#installPrompt {
+            background: #f3f3f3; border: none; border-radius: 9px; color: #262626; padding: 0 13px;
+        }
+        QPushButton#settingsBrowseButton:hover { background: #e9e9e9; }
+        QPushButton#installPrompt { background: #212121; color: white; }
+        QPushButton#installPrompt:hover { background: #414141; }
         QFrame#versionCardDivider {
-            background: #eef2f6;
+            background: #eeeeee;
             border: none;
             min-height: 1px;
             max-height: 1px;
         }
         QLabel#versionAppTitle {
             background: transparent;
-            color: #111827;
+            color: #202020;
             font-size: 15px;
             font-weight: 700;
         }
         QLabel#versionCurrentSubtitle {
             background: transparent;
-            color: #64748b;
+            color: #737373;
             font-size: 12px;
         }
         QLabel#versionStatusLabel {
             background: transparent;
-            color: #1f2937;
+            color: #303030;
             font-size: 13px;
         }
         QLabel#versionStatusLabel[statusTone="muted"] {
-            color: #64748b;
+            color: #737373;
         }
         QLabel#versionStatusLabel[statusTone="error"] {
             color: #dc2626;
@@ -311,47 +439,47 @@ void MainWindow::styleApp()
         }
         QPushButton#versionPrimaryActionBtn {
             background: #ffffff;
-            border: 1px solid #d1d5db;
+            border: 1px solid #e3e3e3;
             border-radius: 7px;
-            color: #1f2937;
+            color: #303030;
             font-size: 12px;
             font-weight: 600;
             padding: 6px 14px;
             min-height: 20px;
         }
         QPushButton#versionPrimaryActionBtn:hover {
-            background: #f8fafc;
-            border-color: #94a3b8;
+            background: #f5f5f5;
+            border-color: #999999;
         }
         QPushButton#versionPrimaryActionBtn:disabled {
-            background: #f8fafc;
-            border-color: #e2e8f0;
-            color: #94a3b8;
+            background: #f5f5f5;
+            border-color: transparent;
+            color: #999999;
         }
         QPushButton#versionPrimaryActionBtn[cta="orange"] {
-            background: #f06a14;
-            border: 1px solid #f06a14;
+            background: #242424;
+            border: 1px solid #242424;
             color: #ffffff;
             font-size: 13px;
             font-weight: 600;
             padding: 6px 16px;
         }
         QPushButton#versionPrimaryActionBtn[cta="orange"]:hover {
-            background: #dc5b0b;
-            border-color: #dc5b0b;
+            background: #404040;
+            border-color: #404040;
         }
         QPushButton#versionLinkPillBtn {
             background: #ffffff;
-            border: 1px solid #e2e8f0;
+            border: 1px solid transparent;
             border-radius: 6px;
-            color: #1f2937;
+            color: #303030;
             font-size: 12px;
             padding: 4px 12px;
             min-height: 20px;
         }
         QPushButton#versionLinkPillBtn:hover {
-            background: #f8fafc;
-            border-color: #cbd5e1;
+            background: #f5f5f5;
+            border-color: transparent;
         }
         QProgressBar#versionDownloadProgress {
             border: none;
@@ -641,6 +769,7 @@ void MainWindow::styleApp()
             min-height: 18px;
         }
         QLineEdit#debugParamInput[editable="false"],
+        QLineEdit#debugParamInput:disabled,
         QComboBox#debugParamCombo[editable="false"],
         QComboBox#debugParamCombo:disabled {
             color: #94a3b8;
@@ -682,9 +811,15 @@ void MainWindow::styleApp()
             background: transparent;
             image: url(:/debug_slider_motor_padded.png);
         }
+        QComboBox#paramEditCombo, QComboBox#portCombo {
+            border: 1px solid #dedfe1;
+            border-radius: 6px;
+            color: #252525;
+        }
+        QComboBox#paramEditCombo:hover:enabled, QComboBox#portCombo:hover:enabled {
+            border-color: #bcbec2;
+        }
         QComboBox#paramEditCombo {
-            border: 1px solid #d7e0ec;
-            border-radius: 4px;
             background: #ffffff;
             padding: 1px 24px 1px 6px;
             min-height: 22px;
@@ -811,6 +946,7 @@ void MainWindow::styleApp()
             padding: 4px;
         }
         QComboBox {
+            combobox-popup: 0;
             padding: 0 24px 0 6px;
         }
         QComboBox::drop-down {
@@ -866,6 +1002,7 @@ void MainWindow::ensureParameterPanelCreated()
     }
 
     m_parameterPanel = newPanel;
+    bindGainEditors(m_parameterPanel);
     m_parameterPanelInitialized = true;
 }
 
@@ -922,6 +1059,7 @@ void MainWindow::ensureDebugPanelsCreated()
 
     m_leftPanel = newLeftPanel;
     m_plotPanel = newPlotPanel;
+    bindGainEditors(m_leftPanel);
     m_debugPanelsInitialized = true;
     updateChannelAvailability();
 }
@@ -938,8 +1076,29 @@ void MainWindow::preloadDeferredPages()
     setUpdatesEnabled(wasUpdatesEnabled);
 }
 
+void MainWindow::selectNavigationMode(int index)
+{
+    if (index < 0 || index >= m_modeButtons.size()) {
+        return;
+    }
+    for (int i = 0; i < m_modeButtons.size(); ++i) {
+        QPushButton *modeButton = m_modeButtons.at(i);
+        if (!modeButton) {
+            continue;
+        }
+        const bool shouldBeActive = (i == index);
+        if (modeButton->property("active").toBool() != shouldBeActive) {
+            modeButton->setProperty("active", shouldBeActive);
+            modeButton->style()->unpolish(modeButton);
+            modeButton->style()->polish(modeButton);
+        }
+    }
+    setMode(index);
+}
+
 void MainWindow::setMode(int index)
 {
+    m_currentModeIndex = index;
     const bool firmwareMode = (index == 0);
     const bool debugMode = (index == 2);
     const bool parameterMode = (index == 1);
@@ -971,6 +1130,7 @@ void MainWindow::setMode(int index)
     if (m_settingsPanel) {
         m_settingsPanel->setVisible(index == 4);
     }
+    updateAiDock();
     positionParameterActionPanel();
 }
 
@@ -1008,6 +1168,6 @@ void MainWindow::updateSettingsNavBadge(bool hasUpdate, const QString &latestVer
     settingsBtn->setIcon(badgedIcon);
     settingsBtn->setToolTip(
         latestVersion.isEmpty()
-            ? QStringLiteral("\u8bbe\u5b9a (\u53d1\u73b0\u65b0\u7248\u672c)")
-            : QStringLiteral("\u8bbe\u5b9a (\u53d1\u73b0\u65b0\u7248\u672c v%1)").arg(latestVersion));
+            ? QStringLiteral("\u8bbe\u5b9a \u00b7 \u6709\u66f4\u65b0")
+            : QStringLiteral("\u65b0\u7248\u672c v%1").arg(latestVersion));
 }

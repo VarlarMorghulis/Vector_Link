@@ -7,9 +7,9 @@ library so its formatting and worksheet structure remain untouched.
 from __future__ import annotations
 
 import copy
+import re
 import shutil
 import sys
-import tempfile
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -17,7 +17,41 @@ from xml.etree import ElementTree as ET
 
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+X14AC_NS = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac"
+XR_NS = "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
+XR2_NS = "http://schemas.microsoft.com/office/spreadsheetml/2015/revision2"
+XR3_NS = "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3"
 ET.register_namespace("", NS)
+ET.register_namespace("r", REL_NS)
+ET.register_namespace("mc", MC_NS)
+ET.register_namespace("x14ac", X14AC_NS)
+ET.register_namespace("xr", XR_NS)
+ET.register_namespace("xr2", XR2_NS)
+ET.register_namespace("xr3", XR3_NS)
+
+
+def serialize_ooxml(root: ET.Element, original_xml: bytes) -> bytes:
+    """Serialize ElementTree while preserving unused root xmlns declarations."""
+    original_text = original_xml.decode("utf-8", errors="replace")
+    orig_open = re.search(r"<([A-Za-z_][\w:.-]*)\b([^>]*)>", original_text)
+    orig_xmlns = {}
+    if orig_open:
+        for prefix, uri in re.findall(r'\bxmlns:([A-Za-z_][\w.-]*)="([^"]+)"', orig_open.group(2)):
+            orig_xmlns[prefix] = uri
+
+    body = ET.tostring(root, encoding="unicode")
+    if orig_xmlns:
+        new_open = re.match(r"(<[A-Za-z_][\w:.-]*\b)([^>]*)(>)", body)
+        if new_open:
+            attrs = new_open.group(2)
+            extra = "".join(
+                f' xmlns:{prefix}="{uri}"'
+                for prefix, uri in orig_xmlns.items()
+                if f"xmlns:{prefix}=" not in attrs
+            )
+            body = new_open.group(1) + attrs + extra + new_open.group(3) + body[new_open.end():]
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' + body).encode("utf-8")
 
 
 def local_text(si: ET.Element) -> str:
@@ -99,8 +133,9 @@ def main(path: Path) -> None:
                 if cell.attrib.get("r") == "I27" and cell.attrib.get("t") == "s":
                     remap_cell(cell, "MotorLimit.max_phase_inductance")
 
-    entries["xl/sharedStrings.xml"] = ET.tostring(strings, encoding="utf-8", xml_declaration=True)
-    entries["xl/worksheets/sheet1.xml"] = ET.tostring(worksheet, encoding="utf-8", xml_declaration=True)
+    strings.attrib["uniqueCount"] = str(len(shared))
+    entries["xl/sharedStrings.xml"] = serialize_ooxml(strings, entries["xl/sharedStrings.xml"])
+    entries["xl/worksheets/sheet1.xml"] = serialize_ooxml(worksheet, entries["xl/worksheets/sheet1.xml"])
 
     temp = path.with_suffix(path.suffix + ".tmp")
     with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as target:

@@ -1,10 +1,13 @@
 #include "mainwindow.h"
+#include "styledmessagedialog.h"
 
 #include <QApplication>
+#include <QDoubleValidator>
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSlider>
+#include <QTimer>
 #include <QtGlobal>
 
 #include <cmath>
@@ -83,12 +86,49 @@ public:
         }
         require(currentTab != nullptr && speedTab != nullptr, "Debug mode tabs not found");
 
+        // Ref entry and slider endpoints follow the same two device settings.
+        auto setRange = [&](double lo, double hi) {
+            minimumInput->setText(QString::number(lo));
+            maximumInput->setText(QString::number(hi));
+            maximumInput->editingFinished();
+        };
+        auto checkRange = [&](double lo, double hi) {
+            require(closeVal(minimumInput->text().toDouble(), lo), "Unexpected slider minimum");
+            require(closeVal(maximumInput->text().toDouble(), hi), "Unexpected slider maximum");
+        };
+        checkRange(-3, 3);
+        setRange(-8, 12);
+        checkRange(-5, 5);
+        setRange(-1.25, 2);
+        checkRange(-1.25, 2);
+        setRef(QStringLiteral("current ref"), -1.25);
+        setRef(QStringLiteral("current output limit"), 0.75);
+        checkRange(-0.75, 0.75);
+        require(closeVal(readRef(QStringLiteral("current ref")), -0.75), "Current limit reduced");
+        speedTab->click();
+        checkRange(-10, 10);
+        setRef(QStringLiteral("speed output limit"), 80);
+        setRange(-91, 85);
+        checkRange(-80, 80);
+        setRef(QStringLiteral("speed ref"), 74);
+        require(closeVal(readRef(QStringLiteral("speed ref")), 74), "Speed above old fixed range");
+        setRef(QStringLiteral("speed output limit"), 0);
+        checkRange(0, 0);
+        require(!slider->isEnabled() && closeVal(readRef(QStringLiteral("speed ref")), 0),
+                "Zero speed output limit must disable motion through the slider");
+        setRef(QStringLiteral("speed output limit"), 10);
+        require(slider->isEnabled(), "Restoring the limit must re-enable the slider");
+        checkRange(-10, 10);
+        setRef(QStringLiteral("current output limit"), 5);
+        currentTab->click();
+        checkRange(-3, 3);
+
         // Case 1: Current Mode fault resets Current Ref and Speed Ref, preserves Pos Ref
         setRef(QStringLiteral("current ref"), 2.50);
         setRef(QStringLiteral("speed ref"), 8.00);
         setRef(QStringLiteral("pos ref"), 12.345);
-        window.applyDeviceStatus(1, 0);
-        window.applyDeviceStatus(0, int(MainWindow::DebugFault::OverCurrent));
+        window.m_device.applyDeviceStatus(1, 0);
+        window.m_device.applyDeviceStatus(0, int(MainWindow::DebugFault::OverCurrent));
         require(closeVal(readRef(QStringLiteral("current ref")), 0.0), "Case 1: current ref should be 0");
         require(closeVal(readRef(QStringLiteral("speed ref")), 0.0), "Case 1: speed ref should be 0");
         require(closeVal(readRef(QStringLiteral("pos ref")), 12.345), "Case 1: pos ref should remain 12.345");
@@ -99,8 +139,8 @@ public:
         QApplication::processEvents();
         setRef(QStringLiteral("speed ref"), -12.50);
         setRef(QStringLiteral("current ref"), 1.20);
-        window.applyDeviceStatus(2, 0);
-        window.applyDeviceStatus(0, int(MainWindow::DebugFault::OverSpeed));
+        window.m_device.applyDeviceStatus(2, 0);
+        window.m_device.applyDeviceStatus(0, int(MainWindow::DebugFault::OverSpeed));
         require(closeVal(readRef(QStringLiteral("current ref")), 0.0), "Case 2: current ref should be 0");
         require(closeVal(readRef(QStringLiteral("speed ref")), 0.0), "Case 2: speed ref should be 0");
         require(slider->value() == 5000, "Case 2: Speed Mode slider should return to 0 midpoint (5000)");
@@ -108,27 +148,27 @@ public:
         // Case 3: Instant fault when previousMode == 0 and unknown fault code 99
         currentTab->click();
         QApplication::processEvents();
-        window.applyDeviceStatus(0, 0);
+        window.m_device.applyDeviceStatus(0, 0);
         setRef(QStringLiteral("current ref"), 3.00);
         setRef(QStringLiteral("speed ref"), 6.00);
-        window.applyDeviceStatus(0, 99);
+        window.m_device.applyDeviceStatus(0, 99);
         require(closeVal(readRef(QStringLiteral("current ref")), 0.0), "Case 3: current ref should be 0 on unknown fault");
         require(closeVal(readRef(QStringLiteral("speed ref")), 0.0), "Case 3: speed ref should be 0 on unknown fault");
 
         // Case 4: Fault cleared recovery resets any lingering refs
         setRef(QStringLiteral("current ref"), 1.00);
         setRef(QStringLiteral("speed ref"), 2.00);
-        window.applyDeviceStatus(0, int(MainWindow::DebugFault::OverVoltage));
+        window.m_device.applyDeviceStatus(0, int(MainWindow::DebugFault::OverVoltage));
         setRef(QStringLiteral("current ref"), 1.00);
         setRef(QStringLiteral("speed ref"), 2.00);
-        window.applyDeviceStatus(0, 0);
+        window.m_device.applyDeviceStatus(0, 0);
         require(closeVal(readRef(QStringLiteral("current ref")), 0.0), "Case 4: current ref should be 0 on fault clear");
         require(closeVal(readRef(QStringLiteral("speed ref")), 0.0), "Case 4: speed ref should be 0 on fault clear");
 
         // Case 5: Normal idle (0, 0) -> (0, 0) polling must preserve user pre-run edits
         setRef(QStringLiteral("current ref"), 1.75);
         setRef(QStringLiteral("speed ref"), 4.25);
-        window.applyDeviceStatus(0, 0);
+        window.m_device.applyDeviceStatus(0, 0);
         require(closeVal(readRef(QStringLiteral("current ref")), 1.75), "Case 5: idle poll must keep current ref");
         require(closeVal(readRef(QStringLiteral("speed ref")), 4.25), "Case 5: idle poll must keep speed ref");
 
@@ -145,7 +185,7 @@ public:
         // Case 7: Active slider drag aborted mid-drag by fault does not snap back
         currentTab->click();
         QApplication::processEvents();
-        window.applyDeviceStatus(1, 0);
+        window.m_device.applyDeviceStatus(1, 0);
         const QPoint centerPos = slider->rect().center();
         const QPoint dragPos(int(slider->width() * 0.85), slider->height() / 2);
         sendMouse(slider, QEvent::MouseButtonPress, centerPos);
@@ -154,7 +194,7 @@ public:
         require(readRef(QStringLiteral("current ref")) > 0.5, "Case 7: dragging slider should raise current ref");
 
         // Inject fault mid-drag
-        window.applyDeviceStatus(0, int(MainWindow::DebugFault::OverCurrent));
+        window.m_device.applyDeviceStatus(0, int(MainWindow::DebugFault::OverCurrent));
         require(closeVal(readRef(QStringLiteral("current ref")), 0.0), "Case 7: fault mid-drag must zero current ref");
         require(slider->value() == 5000, "Case 7: slider must jump back to 0 midpoint");
 
@@ -169,7 +209,7 @@ public:
         require(!slider->isSliderDown(), "Case 7: slider must no longer be down after release");
 
         // Verify slider drag works normally again on a fresh press
-        window.applyDeviceStatus(1, 0);
+        window.m_device.applyDeviceStatus(1, 0);
         sendMouse(slider, QEvent::MouseButtonPress, centerPos);
         sendMouse(slider, QEvent::MouseMove, dragPos);
         require(readRef(QStringLiteral("current ref")) > 0.5, "Case 7: fresh slider drag must work normally");
@@ -181,18 +221,132 @@ public:
         maximumInput->setText(QStringLiteral("5.00"));
         setRef(QStringLiteral("current ref"), 2.50);
         window.m_serialConnectionEstablished = true;
-        window.applyDeviceStatus(1, 0);
+        window.m_device.applyDeviceStatus(1, 0);
         window.closeSerialPort(false);
         require(closeVal(readRef(QStringLiteral("current ref")), 0.0), "Case 8: current ref should be 0");
         require(closeVal(minimumInput->text().toDouble(), 0.0), "Case 8: minimumInput should clamp to 0.00");
         require(slider->value() == 0, "Case 8: slider should be at 0 on [0.00, 5.00] range");
 
-        // Case 9: Event epoch and reset epoch tracking
+        // Case 9: Reset epoch tracking (wire event precedence is tested in devicesession_test)
         const quint64 epochBefore = window.m_runtimeSetpointResetEpoch;
         window.resetCurrentSpeedSetpoints(false);
         require(window.m_runtimeSetpointResetEpoch == epochBefore + 1, "Case 9: reset epoch must increment");
-        ++window.m_statusEventEpoch;
-        require(window.m_statusEventEpoch > 0, "Case 9: status event epoch must be accessible and incrementing");
+        // Case 10: Debug slider trailing flush timer exists and is stopped on reset
+        auto *flushTimer = window.findChild<QTimer *>(QStringLiteral("debugSetpointFlushTimer"));
+        require(flushTimer != nullptr, "Case 10: debugSetpointFlushTimer not found");
+        require(flushTimer->isSingleShot(), "Case 10: debugSetpointFlushTimer must be single-shot");
+        flushTimer->start(25);
+        require(flushTimer->isActive(), "Case 10: flush timer should be active before reset");
+        window.resetCurrentSpeedSetpoints(false);
+        require(!flushTimer->isActive(), "Case 10: resetCurrentSpeedSetpoints must stop flush timer");
+
+        // Case 11: All Kp / Ki inputs accept and format 3 decimal places
+        const QStringList kpKiKeys = {
+            QStringLiteral("id kp"),
+            QStringLiteral("id ki"),
+            QStringLiteral("iq kp"),
+            QStringLiteral("iq ki"),
+            QStringLiteral("speed kp"),
+            QStringLiteral("speed ki"),
+            QStringLiteral("pos kp"),
+        };
+        for (const QString &key : kpKiKeys) {
+            window.syncParameterUiValueByKey(key, 0.123);
+            require(closeVal(readRef(key), 0.123), "Case 11: Kp/Ki must preserve 3 decimal places");
+        }
+        for (auto *row : window.findChildren<QWidget *>(QStringLiteral("debugParamRow"))) {
+            auto *label = row->findChild<QLabel *>(QStringLiteral("debugParamLabel"));
+            auto *input = row->findChild<QLineEdit *>(QStringLiteral("debugParamInput"));
+            if (!label || !input) {
+                continue;
+            }
+            if (label->text().endsWith(QStringLiteral("Kp")) || label->text().endsWith(QStringLiteral("Ki"))) {
+                auto *validator = qobject_cast<const QDoubleValidator *>(input->validator());
+                require(validator != nullptr && validator->decimals() == 3,
+                        "Case 11: Kp/Ki QDoubleValidator must allow 3 decimal places");
+                require(input->text() == QStringLiteral("0.123"),
+                        "Case 11: Kp/Ki display text must format to 3 decimal places");
+            }
+        }
+
+        // Case 12: Analysis Current Test Id/Iq select greys out and locks inactive axis inputs
+        window.setMode(3); // Switch to Analysis page
+        QApplication::processEvents();
+        auto findAnalysisInput = [&window](quint16 paramId) -> QLineEdit * {
+            for (const auto &binding : std::as_const(window.m_analysisParams)) {
+                if (binding.page == 0 && binding.paramId == paramId) {
+                    return binding.input;
+                }
+            }
+            return nullptr;
+        };
+        QLineEdit *idDc = findAnalysisInput(0x0153);
+        QLineEdit *idSin = findAnalysisInput(0x0154);
+        QLineEdit *iqDc = findAnalysisInput(0x0144);
+        QLineEdit *iqSin = findAnalysisInput(0x0145);
+        require(idDc && idSin && iqDc && iqSin, "Case 12: Current Test Id/Iq inputs not found");
+
+        // Default selection is Id -> Id inputs editable, Iq inputs greyed/disabled
+        require(idDc->isEnabled() && !idDc->isReadOnly() && idDc->property("editable").toBool(),
+                "Case 12: Id Ref dc must be editable when Id is selected");
+        require(idSin->isEnabled() && !idSin->isReadOnly() && idSin->property("editable").toBool(),
+                "Case 12: Id Ref sin must be editable when Id is selected");
+        require(!iqDc->isEnabled() && iqDc->isReadOnly() && !iqDc->property("editable").toBool(),
+                "Case 12: Iq Ref dc must be disabled/grey when Id is selected");
+        require(!iqSin->isEnabled() && iqSin->isReadOnly() && !iqSin->property("editable").toBool(),
+                "Case 12: Iq Ref sin must be disabled/grey when Id is selected");
+
+        // Switch to Iq -> Iq inputs editable, Id inputs greyed/disabled
+        window.syncParameterUiValueByKey(QStringLiteral("analysis/axis_select"), 0.0);
+        require(!idDc->isEnabled() && idDc->isReadOnly() && !idDc->property("editable").toBool(),
+                "Case 12: Id Ref dc must be disabled/grey when Iq is selected");
+        require(!idSin->isEnabled() && idSin->isReadOnly() && !idSin->property("editable").toBool(),
+                "Case 12: Id Ref sin must be disabled/grey when Iq is selected");
+        require(iqDc->isEnabled() && !iqDc->isReadOnly() && iqDc->property("editable").toBool(),
+                "Case 12: Iq Ref dc must be editable when Iq is selected");
+        require(iqSin->isEnabled() && !iqSin->isReadOnly() && iqSin->property("editable").toBool(),
+                "Case 12: Iq Ref sin must be editable when Iq is selected");
+
+        // Switch back to Id
+        window.syncParameterUiValueByKey(QStringLiteral("analysis/axis_select"), 1.0);
+        require(idDc->isEnabled() && !iqDc->isEnabled(),
+                "Case 12: switching back to Id must re-enable Id and disable Iq");
+
+        // Case 13: Pre-sweep confirmation prompts match Current Test (Id/Iq) and Speed Test rules
+        require(window.sweepStartConfirmPrompt(0).isEmpty(),
+                "Case 13: Current Test with Id selected must not require confirmation prompt");
+        window.syncParameterUiValueByKey(QStringLiteral("analysis/axis_select"), 0.0);
+        require(window.sweepStartConfirmPrompt(0) == QStringLiteral("启用q轴扫频，请确保电机已锁轴"),
+                "Case 13: Current Test with Iq selected must prompt to lock rotor");
+        require(window.sweepStartConfirmPrompt(1) == QStringLiteral("电机将启动，请注意安全"),
+                "Case 13: Speed Test must prompt motor start safety notice");
+
+        // Verify StyledMessageDialog::confirm OK and Cancel return values
+        QTimer::singleShot(10, [&]() {
+            QWidget *modal = QApplication::activeModalWidget();
+            require(modal != nullptr, "Case 13: confirm dialog must open modally");
+            auto *okBtn = modal->findChild<QPushButton *>(QStringLiteral("styledMessageOkButton"));
+            auto *cancelBtn = modal->findChild<QPushButton *>(QStringLiteral("styledMessageCancelButton"));
+            require(okBtn && okBtn->text() == QStringLiteral("OK"), "Case 13: OK button missing");
+            require(cancelBtn && cancelBtn->text() == QStringLiteral("Cancel"), "Case 13: Cancel button missing");
+            okBtn->click();
+        });
+        require(StyledMessageDialog::confirm(&window,
+                                             QStringLiteral("安全提示"),
+                                             QStringLiteral("电机将启动，请注意安全")),
+                "Case 13: clicking OK must return true");
+
+        QTimer::singleShot(10, [&]() {
+            QWidget *modal = QApplication::activeModalWidget();
+            require(modal != nullptr, "Case 13: confirm dialog must open modally (cancel case)");
+            auto *cancelBtn = modal->findChild<QPushButton *>(QStringLiteral("styledMessageCancelButton"));
+            require(cancelBtn != nullptr, "Case 13: Cancel button missing");
+            cancelBtn->click();
+        });
+        require(!StyledMessageDialog::confirm(&window,
+                                              QStringLiteral("安全提示"),
+                                              QStringLiteral("启用q轴扫频，请确保电机已锁轴")),
+                "Case 13: clicking Cancel must return false");
 
         std::printf("All SetpointSafetyTest checks passed.\n");
     }

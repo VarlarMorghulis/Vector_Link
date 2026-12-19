@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "onboardingoverlay.h"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -136,7 +137,7 @@ public:
         for (auto *btn : window.findChildren<QPushButton *>(QStringLiteral("versionLinkPillBtn"))) {
             pillButtons.append(btn);
         }
-        require(pillButtons.size() == 2, "Expected 2 versionLinkPillBtn buttons");
+        require(pillButtons.size() == 3, "Expected 3 versionLinkPillBtn buttons");
         for (int i = 0; i < pillButtons.size(); ++i) {
             require(pillButtons.at(i)->isVisible(), "versionLinkPillBtn hidden");
             checkLogicalIconSize(pillButtons.at(i), dpr, true, "versionLinkPillBtn");
@@ -169,6 +170,32 @@ public:
         }
         require(checkedButtons > 10, "Expected at least 10 icon buttons across MainWindow");
 
+        // 5. Verify onboarding tour walks every step cleanly and restores the page
+        window.startOnboardingTour(true);
+        QApplication::processEvents();
+        auto *overlay = window.findChild<OnboardingOverlay *>(QStringLiteral("onboardingOverlay"));
+        require(overlay != nullptr && overlay->isTourActive() && overlay->isVisible(),
+                "Onboarding overlay failed to activate");
+        require(overlay->stepCount() == 9, "Expected 9 onboarding steps");
+        auto *nextBtn = overlay->findChild<QPushButton *>(QStringLiteral("onboardingNextBtn"));
+        require(nextBtn != nullptr, "onboardingNextBtn missing");
+        for (int step = 0; step < overlay->stepCount(); ++step) {
+            QApplication::processEvents();
+            const QRect cardRect = overlay->currentCardRect();
+            require(cardRect.isValid() && overlay->rect().contains(cardRect),
+                    "Onboarding card clipped outside overlay bounds");
+            if (step > 0) {
+                require(overlay->currentSpotlightRect().isValid(),
+                        "Onboarding spotlight rect invalid");
+            }
+            nextBtn->click();
+            QApplication::processEvents();
+        }
+        require(!overlay->isTourActive() && !overlay->isVisible(),
+                "Onboarding overlay did not close after last step");
+        require(window.m_currentModeIndex == 4,
+                "Onboarding did not restore original Settings page");
+
         std::printf("HiDpiIconTest passed (dpr=%.2f, checkedButtons=%d).\n",
                     double(dpr),
                     checkedButtons);
@@ -178,6 +205,11 @@ public:
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+    if (app.arguments().contains("--ai-test")) {
+        extern void runAiIntegrationTest();
+        runAiIntegrationTest();
+        return 0;
+    }
     HiDpiIconTest::run();
     return 0;
 }

@@ -172,7 +172,7 @@ int main()
     }
 
     const QByteArray sweepStart = buildSweepStartFrame(SweepModeSpeed,
-                                                       SweepFlagPhaseCompensation,
+                                                       SweepFlagNone,
                                                        7);
     if (sweepStart.size() != 12 ||
         (quint8(sweepStart.at(3)) >> 4) != FrameTypeSweep ||
@@ -180,8 +180,16 @@ int main()
         quint8(sweepStart.at(5)) != 2 ||
         quint8(sweepStart.at(6)) != OpSweepStart ||
         quint8(sweepStart.at(8)) != SweepModeSpeed ||
-        quint8(sweepStart.at(9)) != SweepFlagPhaseCompensation) {
+        quint8(sweepStart.at(9)) != SweepFlagNone) {
         return 13;
+    }
+    const QByteArray sweepStartId = buildSweepStartFrame(SweepModeCurrentId,
+                                                         SweepFlagNone,
+                                                         8);
+    if (sweepStartId.size() != 12 ||
+        quint8(sweepStartId.at(8)) != SweepModeCurrentId ||
+        quint8(sweepStartId.at(9)) != SweepFlagNone) {
+        return 24;
     }
     const quint16 sweepCrc = quint16(quint8(sweepStart.at(sweepStart.size() - 2))) |
                              (quint16(quint8(sweepStart.at(sweepStart.size() - 1))) << 8);
@@ -230,8 +238,17 @@ int main()
         sweepPoint.totalPoints != 30 ||
         !fuzzy(sweepPoint.freqHz, 251.19f) ||
         !fuzzy(sweepPoint.gainDb, -4.25f) ||
-        !fuzzy(sweepPoint.phaseDeg, -47.5f)) {
+        !fuzzy(sweepPoint.phaseDeg, -47.5f) ||
+        sweepPoint.satFlags != 0) {
         return 18;
+    }
+    QByteArray satResultPayload = resultPayload;
+    satResultPayload.append(char(SweepSatVoltage | SweepSatCurrent));
+    SweepPoint satSweepPoint;
+    if (!parseSweepResultPayload(satResultPayload, &satSweepPoint) ||
+        satSweepPoint.satFlags != (SweepSatVoltage | SweepSatCurrent) ||
+        !fuzzy(satSweepPoint.freqHz, 251.19f)) {
+        return 25;
     }
     resultPayload.chop(4);
     if (parseSweepResultPayload(resultPayload, &sweepPoint)) {
