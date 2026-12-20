@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Preserve the exact firmware image and its release checksum.
+/resources/firmwares/*.hex -text -diff

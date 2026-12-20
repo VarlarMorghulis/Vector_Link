@@ -34,7 +34,7 @@ const QVector<Descriptor> &all()
         {0x0119, "Min DC Input", "MotorLimit.min_vbus", "Voltage", "13", "V", "浮点数（显示1位）", 10, 16, true, 1, true, 0x34, "vmi"},
         {0x011A, "Max DC Input", "MotorLimit.max_vbus", "Voltage", "45", "V", "浮点数（显示1位）", 40, 50, true, 1, true, 0x36, "vma"},
         {0x011B, "Speed Output Limit", "MotorControl.speed_output_limit", "Speed", "10", "Turns/s", "浮点数（显示1位）", 0, 400, true, 1, true, 0x38, "sol"},
-        {0x011C, "Max Speed", "MotorLimit.max_speed", "Speed", "300", "Turns/s", "浮点数（显示1位）", 200, 400, true, 1, true, 0x3A, "msl"},
+        {0x011C, "Max Speed", "MotorLimit.max_speed", "Speed", "200", "Turns/s", "浮点数（显示1位）", 10, 400, true, 1, true, 0x3A, "msl"},
         {0x011D, "Max Temperature", "MotorLimit.max_temp", "Temperature", "90", "℃", "浮点数（显示1位）", 60, 120, true, 1, true, 0x3C, "tma"},
         {0x011E, "Node ID", "CANMsg.node_id", "CAN", "0", "/", "整数", 0, 7, true, 0, true, 0x3E, "cid"},
         {0x011F, "Baudrate", "CANMsg.baudrate", "CAN", "1000kbps", "/", "枚举", 0.0, 0.0, false, 0, true, 0x40, "cbr"},

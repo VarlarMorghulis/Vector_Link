@@ -14,6 +14,8 @@
 int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
+    if (AppUpdater().currentVersion() != QStringLiteral(VECTOR_LINK_VERSION))
+        return 100;
     // 1. Version normalization & display formatting
     if (AppUpdater::formatDisplayVersion("2026.11") != QStringLiteral("2026.11.0") ||
         AppUpdater::formatDisplayVersion("2026-11") != QStringLiteral("2026.11.0") ||

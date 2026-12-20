@@ -961,6 +961,8 @@ QWidget *MainWindow::createControlCard()
                                                     customUpload,
                                                     customExplain,
                                                     readResetEpoch));
+            if (paramSpec.editable && paramSpec.paramId >= 0)
+                registerExtraDefault(quint16(paramSpec.paramId), QString::fromLatin1(paramSpec.syncKey));
             if (binding.readValue) {
                 pageBindings.append(std::move(binding));
             }
@@ -1482,6 +1484,7 @@ QWidget *MainWindow::createControlCard()
         const QSignalBlocker blocker(slider);
         slider->setValue(valueToSlider(refInputs.at(index)->text().toDouble(), lo, hi));
     };
+    m_restoreDebugRange = [updateRange] { updateRange(true); };
     auto bindLimit = [&](int i, const QString &key, std::shared_ptr<double> limit) {
         registerDebugSync(key, slider, [=](double raw) {
             if (!std::isfinite(raw) || raw < 0.0 || raw > (i == 0 ? 40.0 : 400.0)) return;

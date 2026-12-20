@@ -105,6 +105,14 @@ if (!(Test-Path -LiteralPath $csc)) {
     throw "C# compiler is missing: $csc"
 }
 $launcher = Join-Path $stage 'Vector_Link.exe'
+$versionSource = Join-Path $stage 'Version.cs'
+@"
+using System.Reflection;
+[assembly: AssemblyProduct("Vector Link")]
+[assembly: AssemblyVersion("$version.0")]
+[assembly: AssemblyFileVersion("$version.0")]
+[assembly: AssemblyInformationalVersion("$version")]
+"@ | Set-Content -LiteralPath $versionSource -Encoding ASCII
 $arguments = @(
     '/nologo',
     '/target:winexe',
@@ -114,7 +122,8 @@ $arguments = @(
     "/resource:$payloadZip,Vector_Link_payload.zip",
     '/reference:System.IO.Compression.dll',
     '/reference:System.IO.Compression.FileSystem.dll',
-    $launcherSource
+    $launcherSource,
+    $versionSource
 )
 & $csc @arguments
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $launcher)) {

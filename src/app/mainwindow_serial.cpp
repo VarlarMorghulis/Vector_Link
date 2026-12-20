@@ -202,16 +202,24 @@ void MainWindow::toggleSerial()
     m_expectedSerialClose = false;
     m_serialDisconnectWarningShown = false;
     m_device.resetTransport();
-    updateSerialState(true);
-    syncParameterFromDevice(0x0117, QStringLiteral("current output limit"));
-    syncParameterFromDevice(0x011B, QStringLiteral("speed output limit"));
-    m_device.readDeviceStatus();
-    if (m_statusPollTimer) {
-        m_statusPollTimer->start();
-    }
-    if (m_debugPanelsInitialized) {
+    finishDeviceConnection();
+    if (m_serialConnectionEstablished && m_debugPanelsInitialized) {
         queryWaveCapabilities();
     }
+}
+
+void MainWindow::finishDeviceConnection()
+{
+    updateSerialState(true);
+    const auto generation = m_device.generation();
+    const bool complete = readDeviceParameters(true);
+    if (!m_serialConnectionEstablished || !m_device.available() || generation != m_device.generation())
+        return;
+    if (!complete)
+        m_connectButton->setToolTip(tr("断开连接（自动读取失败，界面参数未更新，请手动读取）"));
+    m_device.readDeviceStatus();
+    if (m_statusPollTimer)
+        m_statusPollTimer->start();
 }
 
 void MainWindow::handleSerialError(QSerialPort::SerialPortError error)
@@ -233,6 +241,8 @@ void MainWindow::handleSerialError(QSerialPort::SerialPortError error)
 
 void MainWindow::updateSerialState(bool connected)
 {
+    if (!connected)
+        m_defaultsPendingSave = false;
     m_serialConnectionEstablished = connected;
     m_connectButton->setToolTip(connected ? tr("断开连接") : tr("连接设备"));
     m_connectButton->setIcon(connected ? m_connectIconOn : m_connectIconOff);

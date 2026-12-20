@@ -1231,10 +1231,7 @@ void MainWindow::uploadSelectedFirmware()
     m_firmwareUploadActive = false;
     QTimer::singleShot(0, this, [this]() { m_expectedSerialClose = false; });
 
-    updateSerialState(true);
-    if (m_statusPollTimer)
-        m_statusPollTimer->start();
-    m_device.readDeviceStatus();
+    finishDeviceConnection();
     onFirmwareProgressChanged(100, QStringLiteral("刷写完成"));
     refreshFirmwareUiState();
 }

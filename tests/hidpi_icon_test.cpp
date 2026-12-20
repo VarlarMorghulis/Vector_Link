@@ -133,6 +133,15 @@ public:
         checkLogicalIconSize(primaryBtn, dpr, true, "versionPrimaryActionBtn");
         checkButtonIconNotClipped(primaryBtn, dpr, "versionPrimaryActionBtn");
 
+        // Both arms and the tip must survive rasterization at each tested scale.
+        const auto refresh = primaryBtn->icon().pixmap(primaryBtn->iconSize(), dpr).toImage();
+        for (const QPointF point : {QPointF(14, 2.5), QPointF(14, 6), QPointF(10.5, 6)}) {
+            const int x = qFloor(point.x() * dpr);
+            const int y = qFloor(point.y() * dpr);
+            require(refresh.valid(x, y) && qAlpha(refresh.pixel(x, y)) > 90,
+                    "Refresh arrowhead is incomplete");
+        }
+
         QList<QPushButton *> pillButtons;
         for (auto *btn : window.findChildren<QPushButton *>(QStringLiteral("versionLinkPillBtn"))) {
             pillButtons.append(btn);
@@ -176,7 +185,10 @@ public:
         auto *overlay = window.findChild<OnboardingOverlay *>(QStringLiteral("onboardingOverlay"));
         require(overlay != nullptr && overlay->isTourActive() && overlay->isVisible(),
                 "Onboarding overlay failed to activate");
-        require(overlay->stepCount() == 9, "Expected 9 onboarding steps");
+        require(overlay->stepCount() == 11, "Expected welcome and ten onboarding steps");
+        const bool aiEnabled = window.m_aiEnabled;
+        const bool expanded = window.m_aiExpanded;
+        auto *server = window.m_mcp;
         auto *nextBtn = overlay->findChild<QPushButton *>(QStringLiteral("onboardingNextBtn"));
         require(nextBtn != nullptr, "onboardingNextBtn missing");
         for (int step = 0; step < overlay->stepCount(); ++step) {
@@ -188,6 +200,24 @@ public:
                 require(overlay->currentSpotlightRect().isValid(),
                         "Onboarding spotlight rect invalid");
             }
+            if (step == 8) {
+                auto *toggle = window.findChild<QAbstractButton *>("aiAccessToggle");
+                require(toggle && toggle->isVisible() && window.m_aiEnabled == aiEnabled,
+                        "AI tour must show access controls without changing access");
+                const auto center = overlay->mapFromGlobal(toggle->mapToGlobal(toggle->rect().center()));
+                require(overlay->currentSpotlightRect().contains(center) && !cardRect.contains(center),
+                        "AI control must be highlighted and unobstructed");
+            }
+            if (step == 9) {
+                auto *panel = window.m_aiPanel;
+                require(panel && panel->isVisible() && window.m_currentModeIndex == 2,
+                        "AI drawer missing from debug tour");
+                const QRect bounds(overlay->mapFromGlobal(panel->mapToGlobal(QPoint())), panel->size());
+                require(overlay->currentSpotlightRect().contains(bounds.center()) && !cardRect.intersects(bounds),
+                        "AI sidebar must be highlighted without covering it");
+                require(window.m_aiEnabled == aiEnabled && window.m_mcp == server && window.m_aiExpanded == expanded,
+                        "Tour must not start MCP or change AI state");
+            }
             nextBtn->click();
             QApplication::processEvents();
         }
@@ -195,6 +225,14 @@ public:
                 "Onboarding overlay did not close after last step");
         require(window.m_currentModeIndex == 4,
                 "Onboarding did not restore original Settings page");
+
+        window.startOnboardingTour(true);
+        for (int i = 0; i < 9; ++i)
+            nextBtn->click();
+        overlay->finish(false);
+        require(window.m_aiDock->isHidden() && window.m_currentModeIndex == 4
+                && window.m_aiEnabled == aiEnabled && window.m_aiExpanded == expanded && window.m_mcp == server,
+                "Closing sidebar preview must restore settings and access");
 
         std::printf("HiDpiIconTest passed (dpr=%.2f, checkedButtons=%d).\n",
                     double(dpr),

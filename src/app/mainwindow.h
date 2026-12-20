@@ -21,6 +21,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QMap>
 #include <QMenu>
 #include <QPushButton>
 #include <QSerialPort>
@@ -242,6 +243,12 @@ private:
     QAbstractButton *m_paramDownloadAllButton = nullptr;
     QAbstractButton *m_paramUploadAllButton = nullptr;
     QVector<ParameterBinding> m_parameterBindings;
+    struct ExtraDefault {
+        QString key;
+        double value;
+    };
+    QMap<quint16, ExtraDefault> m_extraDefaults;
+    bool m_defaultsPendingSave = false;
     QVector<ParameterUiBinding> m_parameterUiBindings;
     QVector<WaveChannelRoute> m_waveActiveChannelRoutes;
     QStringList m_waveSelectionOrder;
@@ -268,6 +275,7 @@ private:
     bool m_firmwareUploadActive = false;
     quint64 m_runtimeSetpointResetEpoch = 0;
     std::function<void()> m_resetDebugSliderState;
+    std::function<void()> m_restoreDebugRange;
     int m_topStatusBreathPhase = 0;
     bool m_waveAutoScale = true;
     bool m_waveHorizontalZoom = true;
@@ -281,6 +289,7 @@ private:
     class FirmwareUpdater *m_firmwareUpdater = nullptr;
     AppUpdater *m_appUpdater = nullptr;
     bool m_initialUpdateCheckScheduled = false;
+    QWidget *m_aiSettingsCard = nullptr;
     QWidget *m_versionCard = nullptr;
     QWidget *m_versionMiddleSection = nullptr;
     QLabel *m_versionStatusLabel = nullptr;
@@ -335,8 +344,11 @@ private:
     void styleApp();
     void updateSerialState(bool connected);
     void restoreDefaultParameters();
+    void registerExtraDefault(quint16 paramId, const QString &key);
     void downloadAllParameters();
     void uploadAllParameters();
+    void finishDeviceConnection();
+    bool readDeviceParameters(bool onConnect);
     void setParameterActionButtonsEnabled(bool enabled);
     void registerParameterUiBinding(const QString &key, QObject *owner, std::function<void(double)> writeUiValue,
                                     std::function<bool(double *)> readUiValue = {});
@@ -422,7 +434,7 @@ private:
     QHash<quint16, GainProposal> m_proposals;
     QStringList m_diagnostics, m_aiLog;
     void setAiEnabled(bool enabled);
-    void updateAiDock(bool animate = false);
+    void updateAiDock(bool animate = false, bool tourPreview = false);
     void createAiPanel();
     QComboBox *createPermissionSelector(const QString &name);
     QPushButton *createDisconnectAction();

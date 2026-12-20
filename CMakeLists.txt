@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Vector_Link VERSION 2026.12.5 LANGUAGES CXX RC)
+project(Vector_Link VERSION 2026.12.6 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,6 +49,7 @@ add_library(VectorLinkCore STATIC
 )
 target_include_directories(VectorLinkCore PUBLIC
     src/device src/parameters src/waveform src/analysis src/update)
+target_compile_definitions(VectorLinkCore PUBLIC VECTOR_LINK_VERSION="${PROJECT_VERSION}")
 target_link_libraries(VectorLinkCore PUBLIC Qt6::Core Qt6::SerialPort Qt6::Network)
 
 add_library(QCustomPlot STATIC third_party/qcustomplot/qcustomplot.cpp third_party/qcustomplot/qcustomplot.h)
@@ -107,11 +108,13 @@ add_library(VectorLinkUI OBJECT
     "${CMAKE_CURRENT_BINARY_DIR}/agent.qrc"
 )
 target_include_directories(VectorLinkUI PUBLIC src/app src/ui src/ai)
-target_compile_definitions(VectorLinkUI PUBLIC VECTOR_LINK_VERSION="${PROJECT_VERSION}")
 target_link_libraries(VectorLinkUI PUBLIC VectorLinkCore QCustomPlot)
 
 qt_add_executable(Vector_Link WIN32 src/main.cpp resources/app.rc)
 target_link_libraries(Vector_Link PRIVATE VectorLinkUI)
+target_compile_definitions(Vector_Link PRIVATE
+    VECTOR_LINK_PRODUCT_VERSION=${PROJECT_VERSION}
+    "VECTOR_LINK_FILE_VERSION=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
 if(WIN32)
     add_custom_command(TARGET Vector_Link PRE_LINK
         COMMAND "${CMAKE_COMMAND}" "-Dtarget=$<TARGET_FILE:Vector_Link>"

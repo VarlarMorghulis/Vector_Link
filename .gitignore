@@ -40,3 +40,12 @@ Desktop.ini
 *.exe
 *.pdb
 *.ilk
+
+# Local credentials and environment overrides
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pfx
+*.p12
+*.key

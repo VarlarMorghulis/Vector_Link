@@ -540,14 +540,14 @@ void MainWindow::startOnboardingTour(bool manualTrigger)
     };
 
     QVector<OnboardingOverlay::Step> steps;
-    steps.reserve(9);
+    steps.reserve(11);
 
     // 0. Welcome
     {
         OnboardingOverlay::Step step;
         step.badge = QStringLiteral("\u5feb\u901f\u4e0a\u624b");
         step.title = QStringLiteral("\u6b22\u8fce\u4f7f\u7528 Vector Link");
-        step.description = QStringLiteral("\u53ea\u9700\u534a\u5206\u949f\uff0c\u5feb\u901f\u4e86\u89e3\u8fde\u63a5\u3001\u56fa\u4ef6\u3001\u8c03\u53c2\u3001\u8c03\u8bd5\u4e0e\u626b\u9891\u4e94\u5927\u6838\u5fc3\u533a\u57df\u3002");
+        step.description = QStringLiteral("从连接设备到查看波形、分析环路和使用 AI 调试，跟着高亮区域熟悉常用功能。");
         step.nextButtonText = QStringLiteral("\u5f00\u59cb\u5f15\u5bfc");
         step.placement = OnboardingOverlay::Placement::Center;
         step.onBeforeShow = [this]() { selectNavigationMode(0); };
@@ -557,9 +557,8 @@ void MainWindow::startOnboardingTour(bool manualTrigger)
     // 1. Serial port & connect
     {
         OnboardingOverlay::Step step;
-        step.badge = QStringLiteral("1 / 8");
         step.title = QStringLiteral("\u8fde\u63a5\u8bbe\u5907");
-        step.description = QStringLiteral("USB \u63a5\u5165\u540e\u81ea\u52a8\u8bc6\u522b\u7aef\u53e3\uff0c\u70b9\u51fb\u53f3\u4fa7\u56fe\u6807\u8fde\u63a5\uff0c\u53d8\u7eff\u5373\u5c31\u7eea\u3002");
+        step.description = QStringLiteral("用 USB 连接驱动器，选中端口并点击连接图标。连接成功后会自动读取设备参数。没有硬件时可选择「离线演示」。");
         step.placement = OnboardingOverlay::Placement::Bottom;
         step.spotlightPadding = 5;
         step.onBeforeShow = [this]() { selectNavigationMode(0); };
@@ -577,9 +576,8 @@ void MainWindow::startOnboardingTour(bool manualTrigger)
     // 2. Top status & fault bar
     {
         OnboardingOverlay::Step step;
-        step.badge = QStringLiteral("2 / 8");
         step.title = QStringLiteral("\u6a21\u5f0f\u4e0e\u6545\u969c\u76d1\u63a7");
-        step.description = QStringLiteral("\u5b9e\u65f6\u663e\u793a\u8fd0\u884c\u6a21\u5f0f\u4e0e\u6545\u969c\u7801\uff1b\u89e6\u53d1\u4fdd\u62a4\u65f6\u70b9\u51fb\u53f3\u4fa7\u56fe\u6807\u6e05\u9664\u3002");
+        step.description = QStringLiteral("这里显示运行模式和故障码。发生故障时，请先排查原因，再点击右侧图标清除故障。");
         step.placement = OnboardingOverlay::Placement::Bottom;
         step.spotlightPadding = 4;
         step.onBeforeShow = [this]() { selectNavigationMode(0); };
@@ -592,9 +590,8 @@ void MainWindow::startOnboardingTour(bool manualTrigger)
     // 3. Firmware update page
     {
         OnboardingOverlay::Step step;
-        step.badge = QStringLiteral("3 / 8");
         step.title = QStringLiteral("\u56fa\u4ef6\u66f4\u65b0");
-        step.description = QStringLiteral("\u70b9 Download Latest \u52a0\u8f7d\u5185\u7f6e\u56fa\u4ef6\uff0c\u9009\u4e2d\u540e\u70b9\u5e95\u90e8\u4e0b\u8f7d\u56fe\u6807\u5373\u53ef\u5237\u673a\u3002");
+        step.description = QStringLiteral("内置固件已自动加载，也可导入本地 HEX 文件。核对目标芯片和镜像信息后，再决定是否刷写。");
         step.placement = OnboardingOverlay::Placement::InsideBottom;
         step.spotlightPadding = 4;
         step.onBeforeShow = [this]() { selectNavigationMode(0); };
@@ -607,9 +604,8 @@ void MainWindow::startOnboardingTour(bool manualTrigger)
     // 4. Parameter config & top-right global actions
     {
         OnboardingOverlay::Step step;
-        step.badge = QStringLiteral("4 / 8");
         step.title = QStringLiteral("\u53c2\u6570\u914d\u7f6e\u4e0e\u4fdd\u5b58");
-        step.description = QStringLiteral("\u6309\u5206\u7ec4\u8c03\u53c2\uff0c\u70b9 ? \u53ef\u67e5\u8bf4\u660e\uff1b\u6539\u5b8c\u70b9\u53f3\u4e0a\u89d2\u300c\u66f4\u65b0\u5168\u90e8\u5e76\u4fdd\u5b58\u300d\u5199\u5165 Flash\u3002");
+        step.description = QStringLiteral("向上箭头可重新读取设备参数。「恢复默认参数」只更新界面，确认后点击「保存全部参数」写入设备并保存到 Flash。");
         step.placement = OnboardingOverlay::Placement::Bottom;
         step.spotlightPadding = 5;
         step.onBeforeShow = [this]() { selectNavigationMode(1); };
@@ -622,7 +618,6 @@ void MainWindow::startOnboardingTour(bool manualTrigger)
     // 5. Debug control card
     {
         OnboardingOverlay::Step step;
-        step.badge = QStringLiteral("5 / 8");
         step.title = QStringLiteral("\u8fa8\u8bc6\u3001\u6821\u51c6\u4e0e\u63a7\u5236");
         step.description = QStringLiteral("\u5207\u6362\u9876\u90e8\u6807\u7b7e\u6267\u884c\u8fa8\u8bc6\u3001\u6821\u51c6\u6216\u95ed\u73af\u8fd0\u884c\uff0c\u652f\u6301\u6ed1\u5757\u5b9e\u65f6\u8c03\u53c2\u3002");
         step.placement = OnboardingOverlay::Placement::Right;
@@ -637,7 +632,6 @@ void MainWindow::startOnboardingTour(bool manualTrigger)
     // 6. Real-time waveform scope
     {
         OnboardingOverlay::Step step;
-        step.badge = QStringLiteral("6 / 8");
         step.title = QStringLiteral("1 kHz \u5b9e\u65f6\u6ce2\u5f62");
         step.description = QStringLiteral("\u652f\u6301 8 \u901a\u9053\u540c\u6b65\u91c7\u96c6\u3001\u677f\u6e29\u76d1\u63a7\u3001\u7f29\u653e\u6e38\u6807\u4e0e CSV \u5bfc\u51fa\u3002");
         step.placement = OnboardingOverlay::Placement::Left;
@@ -652,7 +646,6 @@ void MainWindow::startOnboardingTour(bool manualTrigger)
     // 7. Closed-loop sweep & Bode plot
     {
         OnboardingOverlay::Step step;
-        step.badge = QStringLiteral("7 / 8");
         step.title = QStringLiteral("\u95ed\u73af\u626b\u9891\u5206\u6790");
         step.description = QStringLiteral("\u652f\u6301\u7535\u6d41\u73af\u4e0e\u901f\u5ea6\u73af\u626b\u9891\uff0c\u81ea\u52a8\u7ed8\u5236\u4f2f\u5fb7\u56fe\u5e76\u7ed9\u51fa\u5e26\u5bbd\u4e0e\u76f8\u4f4d\u88d5\u5ea6\u3002");
         step.placement = OnboardingOverlay::Placement::Left;
@@ -664,27 +657,49 @@ void MainWindow::startOnboardingTour(bool manualTrigger)
         steps.append(step);
     }
 
-    // 8. Settings & replay entry
-    {
+    // Show the actual access controls without changing AI access or permissions.
+    auto settingsStep = [this, widgetRect, &steps](QWidget *card, const QString &title,
+                                                  const QString &description, OnboardingOverlay::Placement placement) {
         OnboardingOverlay::Step step;
-        step.badge = QStringLiteral("8 / 8");
-        step.title = QStringLiteral("\u8bbe\u5b9a\u4e0e\u7248\u672c\u66f4\u65b0");
-        step.description = QStringLiteral("\u53ef\u914d\u7f6e\u53c2\u6570\u8bb0\u5fc6\u3001CSV \u8def\u5f84\u4e0e\u5728\u7ebf\u66f4\u65b0\uff1b\u968f\u65f6\u53ef\u70b9\u4e0b\u65b9\u300c\u65b0\u624b\u5f15\u5bfc\u300d\u91cd\u770b\u3002");
-        step.placement = OnboardingOverlay::Placement::Top;
+        step.title = title;
+        step.description = description;
+        step.placement = placement;
         step.spotlightPadding = 4;
-        step.onBeforeShow = [this]() {
+        step.onBeforeShow = [this, card]() {
             selectNavigationMode(4);
-            if (m_settingsPanel && m_versionCard) {
-                if (auto *scroll = m_settingsPanel->findChild<QScrollArea *>(QStringLiteral("settingsScroll"))) {
-                    scroll->ensureWidgetVisible(m_versionCard, 0, 12);
-                }
+            if (card && m_settingsPanel) {
+                if (auto *scroll = m_settingsPanel->findChild<QScrollArea *>(QStringLiteral("settingsScroll")))
+                    scroll->ensureWidgetVisible(card, 0, 12);
             }
         };
+        step.targetRect = [this, card, widgetRect](QWidget *overlay) {
+            return widgetRect(card ? card : m_settingsPanel, overlay);
+        };
+        steps.append(step);
+    };
+    settingsStep(m_aiSettingsCard, QStringLiteral("AI 调试助手"),
+                 QStringLiteral("启用 AI 接入后，将「复制 AI 安装指令」的内容发给外部 Agent。先用 L0 只读权限提问，例如“当前有哪些故障？”在调试页右侧查看诊断结果。"),
+                 OnboardingOverlay::Placement::Bottom);
+    {
+        OnboardingOverlay::Step step;
+        step.title = QStringLiteral("AI 调试侧边栏");
+        step.description = QStringLiteral("点击调试页右侧的 AI 图标展开侧边栏。顶部显示连接状态和最新反馈，下方可查看诊断记录、参数建议和操作记录。底部可核对权限。");
+        step.placement = OnboardingOverlay::Placement::Left;
+        step.onBeforeShow = [this] {
+            selectNavigationMode(2);
+            updateAiDock(false, true);
+        };
         step.targetRect = [this, widgetRect](QWidget *overlay) {
-            return widgetRect(m_versionCard ? m_versionCard : m_settingsPanel, overlay);
+            return widgetRect(m_aiPanel, overlay);
         };
         steps.append(step);
     }
+    settingsStep(m_versionCard, QStringLiteral("设置与版本更新"),
+                 QStringLiteral("在这里检查更新，或点击「新手引导」重看本教程。"),
+                 OnboardingOverlay::Placement::Top);
+
+    for (int i = 1; i < steps.size(); ++i)
+        steps[i].badge = QStringLiteral("%1 / %2").arg(i).arg(steps.size() - 1);
 
     m_onboardingOverlay->setSteps(std::move(steps));
     m_onboardingOverlay->start(0);

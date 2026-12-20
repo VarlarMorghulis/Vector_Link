@@ -559,8 +559,9 @@ QWidget *MainWindow::createAnalysisPanel()
             binding.decimals = spec.decimals;
             binding.page = pageIndex;
             m_analysisParams.append(binding);
-            // Sweep configuration is local until the user starts a sweep.
-            registerParameterUiBinding(QStringLiteral("analysis/%1").arg(spec.paramId), input,
+            // Sweep settings stay local until a sweep starts or restored defaults are saved.
+            const QString key = QStringLiteral("analysis/%1").arg(spec.paramId);
+            registerParameterUiBinding(key, input,
                 [input, spec](double value) {
                     const QSignalBlocker blocker(input);
                     input->setText(QString::number(value, 'f', spec.decimals));
@@ -574,6 +575,7 @@ QWidget *MainWindow::createAnalysisPanel()
                     *value = parsed;
                     return true;
                 });
+            registerExtraDefault(spec.paramId, key);
         }
         pageLayout->addStretch(1);
         scroll->setWidget(page);

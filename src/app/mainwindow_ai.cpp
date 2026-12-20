@@ -246,6 +246,27 @@ void MainWindow::setAiEnabled(bool enabled)
             refreshAi();
         });
         connect(&m_device, &DeviceSession::parameterWriteStarted, this, &MainWindow::invalidateGain);
+    }
+    if (!enabled) {
+        showRunNotice(this, false);
+        m_lastAiResult.clear();
+        m_aiResultIsProbe = false;
+        m_aiExpanded = false;
+        m_proposals.clear();
+        m_diagnostics.clear();
+        m_aiLog.clear();
+    }
+    if (m_mcp)
+        m_mcp->enable(enabled && QSettings().value("ai/mcpEnabled", true).toBool());
+    updateAiDock();
+}
+
+void MainWindow::updateAiDock(bool animate, bool tourPreview)
+{
+    if (!m_aiDock)
+        return;
+    // The tour can show the real drawer without starting MCP or changing access.
+    if ((m_aiEnabled || tourPreview) && !m_aiIcon) {
         m_aiDock->setObjectName("aiDock");
         m_aiDock->setFixedWidth(44);
         m_aiIcon = new QPushButton(m_aiDock);
@@ -281,38 +302,21 @@ void MainWindow::setAiEnabled(bool enabled)
             [this](const QVariant &value) { m_aiDock->setFixedWidth(value.toInt()); });
         connect(m_aiMotion, &QVariantAnimation::finished, this, [this] { updateAiDock(); });
     }
-    if (!enabled) {
-        showRunNotice(this, false);
-        m_lastAiResult.clear();
-        m_aiResultIsProbe = false;
-        m_aiExpanded = false;
-        m_proposals.clear();
-        m_diagnostics.clear();
-        m_aiLog.clear();
-    }
-    if (m_mcp)
-        m_mcp->enable(enabled && QSettings().value("ai/mcpEnabled", true).toBool());
-    updateAiDock();
-}
-
-void MainWindow::updateAiDock(bool animate)
-{
-    if (!m_aiDock)
-        return;
-    const bool visible = m_aiEnabled && m_currentModeIndex >= 1 && m_currentModeIndex <= 3;
+    const bool expanded = tourPreview || m_aiExpanded;
+    const bool visible = (tourPreview || m_aiEnabled) && m_currentModeIndex >= 1 && m_currentModeIndex <= 3;
     m_aiDock->setVisible(visible);
     if (m_aiMotion)
         m_aiMotion->stop();
     // During both directions of the animation the plot toolbar must fit.
-    m_workArea->setMinimumWidth(visible && (m_aiExpanded || animate) ? 824 : 0);
+    m_workArea->setMinimumWidth(visible && (expanded || animate) ? 824 : 0);
     if (!visible)
         return;
-    if (m_aiExpanded && !m_aiPanel)
+    if (expanded && !m_aiPanel)
         createAiPanel();
-    const int width = m_aiExpanded ? 320 : 44;
-    m_aiIcon->setVisible(!m_aiExpanded && !animate);
+    const int width = expanded ? 320 : 44;
+    m_aiIcon->setVisible(!expanded && !animate);
     if (m_aiPanel)
-        m_aiPanel->setVisible(m_aiExpanded || animate);
+        m_aiPanel->setVisible(expanded || animate);
     if (!animate) {
         m_aiDock->setFixedWidth(width);
         return;

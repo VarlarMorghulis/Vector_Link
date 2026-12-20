@@ -424,11 +424,7 @@ QString AppUpdater::currentVersion() const
     if (!appVer.isEmpty()) {
         return formatDisplayVersion(appVer);
     }
-#ifdef VECTOR_LINK_VERSION
     return formatDisplayVersion(QStringLiteral(VECTOR_LINK_VERSION));
-#else
-    return QStringLiteral("2026.11.0");
-#endif
 }
 
 void AppUpdater::setLocalVersionOverride(const QString &version)

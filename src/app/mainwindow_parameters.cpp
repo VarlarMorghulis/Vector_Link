@@ -4,6 +4,7 @@
 #include "styledmessagedialog.h"
 #include "uiiconutils.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -308,15 +309,39 @@ void MainWindow::syncParameterUiValue(const QString &key, QObject *source, doubl
     m_syncingParameterUi = false;
 }
 
+void MainWindow::registerExtraDefault(quint16 paramId, const QString &key)
+{
+    // Capture the initialized editor before remembered values or device readback.
+    // A shared field (e.g. Speed Kp) must be restored and saved only once.
+    if (m_extraDefaults.contains(paramId) ||
+        std::any_of(m_parameterBindings.cbegin(), m_parameterBindings.cend(),
+                    [paramId](const ParameterBinding &b) { return b.paramId == paramId; }))
+        return;
+
+    double value;
+    if (readParameterUiValueByKey(key, &value))
+        m_extraDefaults.insert(paramId, {key, value});
+}
+
 void MainWindow::restoreDefaultParameters()
 {
     ensureParameterPanelCreated();
+    ensureDebugPanelsCreated();
+    ensureAnalysisPanelCreated();
+    resetCurrentSpeedSetpoints(false);
 
     for (const auto &binding : std::as_const(m_parameterBindings)) {
         if (binding.writable && binding.restoreDefault) {
             binding.restoreDefault();
         }
     }
+    for (const auto &field : std::as_const(m_extraDefaults))
+        syncParameterUiValueByKey(field.key, field.value);
+    syncParameterUiValueByKey(QStringLiteral("analysis/axis_select"), 1.0);
+    if (m_restoreDebugRange)
+        m_restoreDebugRange();
+    m_savedParameterValues.clear();
+    m_defaultsPendingSave = true;
 }
 
 void MainWindow::downloadAllParameters()
@@ -329,6 +354,28 @@ void MainWindow::downloadAllParameters()
     }
 
     setParameterActionButtonsEnabled(false);
+    // Only an explicit restore followed by Save extends the normal parameter-page writes.
+    // Never replay a nonzero reference or overwrite a subsequent edit with a stale default.
+    QMap<quint16, float> defaults;
+    if (m_defaultsPendingSave) {
+        if (m_sweepRunning || !m_device.confirmIdle()) {
+            setParameterActionButtonsEnabled(true);
+            StyledMessageDialog::warning(this, QStringLiteral("无法保存默认参数"),
+                                         QStringLiteral("请确认电机已失能、无故障且扫频已结束。"));
+            return;
+        }
+        for (auto it = m_extraDefaults.cbegin(); it != m_extraDefaults.cend(); ++it) {
+            double value;
+            if (!readParameterUiValueByKey(it->key, &value)) {
+                setParameterActionButtonsEnabled(true);
+                StyledMessageDialog::warning(this, QStringLiteral("参数内容不完整"),
+                                             QStringLiteral("请检查调试和分析页面的参数。"));
+                return;
+            }
+            if (value == it->value)
+                defaults.insert(it.key(), float(value));
+        }
+    }
     {
         double sensorlessVal = 0.0;
         double mtpaVal = 0.0;
@@ -366,12 +413,25 @@ void MainWindow::downloadAllParameters()
         }
     }
 
+    for (auto it = defaults.cbegin(); it != defaults.cend(); ++it) {
+        float confirmed = 0.0f;
+        if (!m_device.sendParameterWriteConfirmed(it.key(), it.value(), &confirmed)
+            || !qFuzzyCompare(confirmed, it.value())) {
+            setParameterActionButtonsEnabled(true);
+            StyledMessageDialog::warning(this, QStringLiteral("参数更新失败"),
+                QStringLiteral("恢复 %1 失败，未保存到 Flash。").arg(m_extraDefaults.value(it.key()).key));
+            return;
+        }
+        syncParameterUiValueByKey(m_extraDefaults.value(it.key()).key, confirmed);
+    }
+
     if (!m_device.saveParametersToFlash()) {
         setParameterActionButtonsEnabled(true);
         StyledMessageDialog::warning(this, QString::fromUtf8("参数保存失败"), QString::fromUtf8("参数保存失败，请检查设备连接后重试。"));
         return;
     }
 
+    m_defaultsPendingSave = false;
     syncParameterFromDevice(0x0124, QStringLiteral("id kp"));
     syncParameterFromDevice(0x0125, QStringLiteral("id ki"));
     syncParameterFromDevice(0x0126, QStringLiteral("iq kp"));
@@ -383,52 +443,77 @@ void MainWindow::downloadAllParameters()
 
 void MainWindow::uploadAllParameters()
 {
-    ensureParameterPanelCreated();
-    ensureDebugPanelsCreated();
-
     if (!m_device.isOpen()) {
         StyledMessageDialog::warning(this, QString::fromUtf8("设备未连接"), QString::fromUtf8("请先连接设备后再读取参数。"));
         return;
     }
 
-    setParameterActionButtonsEnabled(false);
-    for (const auto &binding : std::as_const(m_parameterBindings)) {
-        if (!binding.readable || !binding.writeUiValue) {
-            continue;
-        }
-
-        float readValue = 0.0f;
-        if (!m_device.readParameterValue(binding.paramId, &readValue)) {
-            setParameterActionButtonsEnabled(true);
-            StyledMessageDialog::warning(this, QString::fromUtf8("参数读取失败"), QString::fromUtf8("参数读取失败，请检查设备连接后重试。"));
-            return;
-        }
-
-        binding.writeUiValue(double(readValue));
+    if (!readDeviceParameters(false)) {
+        StyledMessageDialog::warning(this, QStringLiteral("参数读取失败"), QStringLiteral("参数读取失败，请检查设备连接后重试。"));
+        return;
     }
-
-    // The debug page owns the current-loop gains and bandwidth. Keep those
-    // read-only values synchronized when the user requests a full readback.
-    const QList<QPair<quint16, QString>> currentLoopReadback = {
-        {0x0124, QStringLiteral("id kp")},
-        {0x0125, QStringLiteral("id ki")},
-        {0x0126, QStringLiteral("iq kp")},
-        {0x0127, QStringLiteral("iq ki")},
-        {0x0128, QStringLiteral("current bandwidth")},
-    };
-    for (const auto &entry : currentLoopReadback) {
-        float value = 0.0f;
-        if (!m_device.readParameterValue(entry.first, &value)) {
-            setParameterActionButtonsEnabled(true);
-            StyledMessageDialog::warning(this, QStringLiteral("参数读取失败"), QStringLiteral("电流环参数读取失败，请检查设备连接后重试。"));
-            return;
-        }
-        syncParameterUiValueByKey(entry.second, double(value));
-    }
-
+    if (!m_demo && m_serialConnectionEstablished)
+        m_connectButton->setToolTip(tr("断开连接"));
     enforceSensorlessMtpaExclusivityAfterLoad(this);
+    StyledMessageDialog::information(this, QStringLiteral("参数已读取"), QStringLiteral("已读取设备当前参数。"));
+}
+
+bool MainWindow::readDeviceParameters(bool onConnect)
+{
+    ensureParameterPanelCreated();
+    ensureDebugPanelsCreated();
+    if (onConnect)
+        ensureAnalysisPanelCreated();
+
+    setParameterActionButtonsEnabled(false);
+    const auto generation = m_device.generation();
+    QMap<quint16, float> values;
+    auto read = [&](quint16 id) {
+        if (values.contains(id))
+            return true;
+        // The USB port may open just before the application is ready after reboot.
+        const int attempts = onConnect ? 2 : 1;
+        for (int i = 0; i < attempts && m_device.available() && generation == m_device.generation(); ++i) {
+            float value;
+            if (m_device.readParameterValue(id, &value) && std::isfinite(value)) {
+                values.insert(id, value);
+                return true;
+            }
+        }
+        qWarning() << "Parameter readback failed" << Qt::hex << id;
+        return false;
+    };
+
+    // Stage a single connection's replies before updating shared editors.
+    bool complete = true;
+    for (const auto &binding : std::as_const(m_parameterBindings)) {
+        if (binding.readable && binding.writeUiValue && !read(binding.paramId)) {
+            complete = false;
+            break;
+        }
+    }
+    for (auto it = m_extraDefaults.cbegin(); complete && it != m_extraDefaults.cend(); ++it) {
+        const auto id = it.key();
+        // Manual upload includes the current loop. Never restore live commands on reconnect.
+        if (!onConnect && (id < 0x0124 || id > 0x0128))
+            continue;
+        if (id == 0x0135 || id == 0x0129 || id == 0x012F)
+            continue;
+        complete = read(id);
+    }
+    if (complete) {
+        for (const auto &binding : std::as_const(m_parameterBindings)) {
+            if (binding.readable && binding.writeUiValue)
+                binding.writeUiValue(values.value(binding.paramId));
+        }
+        for (auto it = m_extraDefaults.cbegin(); it != m_extraDefaults.cend(); ++it) {
+            if (values.contains(it.key()))
+                syncParameterUiValueByKey(it->key, values.value(it.key()));
+        }
+        m_defaultsPendingSave = false;
+    }
     setParameterActionButtonsEnabled(true);
-    StyledMessageDialog::information(this, QString::fromUtf8("参数已读取"), QString::fromUtf8("已读取设备当前参数。"));
+    return complete;
 }
 
 QWidget *MainWindow::createParameterPanel()
@@ -1371,7 +1456,7 @@ QWidget *MainWindow::createParameterPanel()
     }, 0x0119));
     pages->addWidget(makeEditorPage({
         rangedRow("Speed Output Limit", "Turns/s", "10", 0.0, 400.0, 1.0, 1, false, QStringLiteral("限制速度设定值和位置环输出")),
-        rangedRow("Max Speed", "Turns/s", "300", 200.0, 400.0, 1.0, 1, false, QStringLiteral("最大转速容限")),
+        rangedRow("Max Speed", "Turns/s", "200", 10.0, 400.0, 1.0, 1, false, QStringLiteral("最大转速容限")),
     }, 0x011B));
     pages->addWidget(makeEditorPage({
         rangedRow("Max Temperature", "℃", "90", 60.0, 120.0, 1.0, 1, false, QStringLiteral("最大温度容限")),

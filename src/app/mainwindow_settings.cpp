@@ -148,14 +148,18 @@ public:
             break;
         }
         case VersionCardGlyph::RefreshCw: {
-            painter->setPen(QPen(ink, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->setPen(QPen(ink, 1.65, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             painter->setBrush(Qt::NoBrush);
-            painter->drawArc(QRectF(2.5, 2.5, 11.0, 11.0), 35 * 16, 290 * 16);
-            QPainterPath head;
-            head.moveTo(10.6, 2.2);
-            head.lineTo(13.6, 2.8);
-            head.lineTo(12.9, 5.8);
-            painter->drawPath(head);
+            // End at 45 degrees so the tangent runs straight into the arrow tip.
+            const QRectF circle(2.4, 2.4, 11.2, 11.2);
+            QPainterPath path;
+            path.arcMoveTo(circle, -30);
+            path.arcTo(circle, -30, -285);
+            path.lineTo(14, 6);
+            path.lineTo(14, 2);
+            path.moveTo(14, 6);
+            path.lineTo(10, 6);
+            painter->drawPath(path);
             break;
         }
         case VersionCardGlyph::GitHubMark: {
@@ -665,6 +669,7 @@ QWidget *MainWindow::createSettingsPanel()
     };
 
     auto *ai = makeGroup("外部 AI 接入（MCP）");
+    m_aiSettingsCard = ai->parentWidget();
     auto *toggle = option(ai, "启用 AI 接入", "ai/enabled", false);
     toggle->setObjectName("aiAccessToggle");
     connect(toggle, &QAbstractButton::toggled, this, &MainWindow::setAiEnabled);
@@ -780,7 +785,7 @@ QWidget *MainWindow::createSettingsPanel()
     m_versionPrimaryButton->setObjectName("versionPrimaryActionBtn");
     m_versionPrimaryButton->setCursor(Qt::PointingHandCursor);
     m_versionPrimaryButton->setFocusPolicy(Qt::NoFocus);
-    m_versionPrimaryButton->setIconSize(QSize(15, 15));
+    m_versionPrimaryButton->setIconSize(QSize(16, 16));
     connect(m_versionPrimaryButton, &QPushButton::clicked, this, &MainWindow::handlePrimaryVersionAction);
     topLayout->addWidget(m_versionPrimaryButton, 0, Qt::AlignVCenter);
 
