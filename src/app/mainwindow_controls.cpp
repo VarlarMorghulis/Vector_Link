@@ -678,10 +678,19 @@ QJsonObject MainWindow::requestRun(const QString &mode)
         return error("无法确认母线电压处于设备允许范围，未启动。请检查供电、采集通道及设备状态。");
     if (!safe() || !m_device.confirmIdle() || !safe())
         return error("未能确认设备处于停机且无故障状态");
-    if (sweep)
+    if (sweep) {
         startSweep(true);
-    else
+        if (!waitUntil([&] {
+                return !m_sweepRunning || m_sweepPointCount > 0 || session != m_device.generation();
+            }, 1000, QEventLoop::AllEvents)) {
+            stopSweep();
+            return error("设备未确认扫频启动，已请求停止。请检查设备状态。");
+        }
+        if (!m_sweepStartError.isEmpty())
+            return error(m_sweepStartError);
+    } else {
         m_debugRunButton->click();
+    }
     const bool accepted = session == m_device.generation() && m_device.available() && !m_device.error()
         && (sweep ? m_sweepRunning : m_device.mode() == index + 1);
     if (!accepted)

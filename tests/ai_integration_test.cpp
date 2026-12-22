@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "bodeplot.h"
+#include "demodevice.h"
 #include "pilltooltip.h"
 #include "testport.h"
 #include "modefields.h"
@@ -17,7 +18,9 @@
 #include <QJsonArray>
 #include <QProcess>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QTextBrowser>
+#include <QTextDocumentFragment>
 #include <QButtonGroup>
 #include <QStackedWidget>
 #include <QScrollArea>
@@ -387,7 +390,7 @@ public:
         requireAi(w.m_aiPanelStatus->text().contains("Mock Model") && w.m_aiResult->text().contains("测试反馈"),
             "external result and model");
         ok("vl_get_status");
-        requireAi(w.m_aiResult->text().contains("测试反馈") && !w.m_aiHistory->text().contains("测试反馈"),
+        requireAi(w.m_aiResult->text().contains("测试反馈") && !w.m_aiHistory->toPlainText().contains("测试反馈"),
             "polling preserves result and diagnosis is not duplicated in the action log");
         QProcess second;
         second.start(QCoreApplication::applicationDirPath() + "/Vector_Link.exe", { "--mcp" });
@@ -411,7 +414,7 @@ public:
             ? w.m_aiResultMeta->text() : w.m_aiResultMeta->toolTip();
         requireAi(meta.endsWith("Other Agent"), "handoff identifies new agent");
         requireAi(!w.m_aiResult->text().contains("测试反馈"), "handoff replaces previous result");
-        requireAi(w.m_aiDiagnostics->text().contains("测试反馈"), "handoff retains diagnosis");
+        requireAi(w.m_aiDiagnostics->toPlainText().contains("测试反馈"), "handoff retains diagnosis");
         second.closeWriteChannel();
         requireAi(second.waitForFinished(3000), "second EOF");
         pump();
@@ -509,7 +512,7 @@ public:
         requireAi(w.m_clearAiLog->isEnabled() && !w.m_aiLog.isEmpty(), "clear available");
         w.m_clearAiLog->click();
         requireAi(w.m_aiLog.isEmpty() && w.m_diagnostics == diagnoses && !w.m_clearAiLog->isEnabled()
-            && w.m_mcp->hasClient() && w.m_aiHistory->text().contains("暂无操作"), "clear operations only");
+            && w.m_mcp->hasClient() && w.m_aiHistory->toPlainText().contains("暂无操作"), "clear operations only");
         permission->setCurrentIndex(0);
         requireAi(QSettings().value("ai/permissionLevelV2", -1).toInt() == 0, "remember L0");
         ok("vl_get_status");
@@ -602,7 +605,7 @@ public:
             "diagnosis");
         w.syncParameterUiValueByKey("speed kp", 0.5);
         w.m_proposals.insert(0x12a, { 0x12a, 0.5f, 0.76, QStringLiteral("模拟建议，仅用于界面测试。"), 0 });
-        w.refreshAi();
+        w.refreshAiProposals();
         w.locateGain(0x12a);
         pump();
         int visible = 0;
@@ -714,6 +717,8 @@ public:
         pump();
         requireAi(w.m_proposals.isEmpty() && w.m_aiDock->isHidden(), "disable");
         requireAi(call("vl_get_status")["result"].toObject()["isError"].toBool(), "server disabled");
+        if (qEnvironmentVariable("QT_SCALE_FACTOR") == "1.0" && !qEnvironmentVariableIsSet("VL_TEST_USB_PORT"))
+            checkWaveformPolling(ok);
         bridge.closeWriteChannel();
         requireAi(bridge.waitForFinished(3000), "stdio EOF");
         if (qEnvironmentVariable("QT_SCALE_FACTOR") == "1.0")
@@ -755,6 +760,50 @@ public:
     }
 
 private:
+    template <class Call> static void checkWaveformPolling(Call &ok)
+    {
+        DemoDevice transport;
+        MainWindow sim(nullptr, &transport);
+        sim.preloadDeferredPages();
+        sim.startDemo();
+        sim.setAiEnabled(true);
+        sim.resize(1274, 1200);
+        sim.show();
+        ok("vl_report_diagnosis", { { "summary", "<b>plain text</b>" }, { "evidence", "one\ntwo" } });
+        sim.m_aiIcon->click();
+        pump(300);
+        requireAi(sim.m_device.waveform().running() && !sim.m_serial->isOpen(), "isolated polling");
+        const auto diagnosis = sim.m_aiDiagnostics->toPlainText();
+        requireAi(diagnosis.endsWith("<b>plain text</b>\none\ntwo"), "plain multiline diagnosis");
+        QPointer<QWidget> proposal = sim.m_aiList->itemAt(0)->widget();
+        const double start = sim.m_device.waveform().lastTime();
+        for (int i = 0; i < 85; ++i) {
+            const auto reply = ok("vl_query_waveform",
+                { { "channels", QJsonArray { "speed external", "pos m external" } }, { "max_points", 2 } });
+            requireAi(reply["series"].toObject().size() == 2 && reply["streaming"].toBool()
+                && reply["dropped_samples"].toInt() == 0, "polling preserves both live channels");
+        }
+        pump();
+        requireAi(sim.m_device.waveform().lastTime() > start && sim.m_aiList->itemAt(0)->widget() == proposal
+            && sim.m_aiDiagnostics->toPlainText() == diagnosis, "polling leaves unrelated sections intact");
+        requireAi(sim.m_aiLog.isEmpty() && sim.m_aiResult->text().contains("均值")
+            && !sim.m_clearAiLog->isEnabled(), "wave reads only refresh the latest feedback");
+        const auto summary = sim.m_lastAiResult;
+        ok("vl_get_channels");
+        ok("vl_get_parameters");
+        requireAi(sim.m_lastAiResult == summary && sim.m_aiLog.isEmpty(), "discovery is silent");
+        capture(sim, "waveform-polling");
+        for (int i = 0; i < 85; ++i)
+            sim.recordAiResult("vl_set_mode_parameter", {}, { { "field", "Speed Kp" }, { "value", i } });
+        pump();
+        requireAi(sim.m_aiLog.size() == 80 && sim.m_aiHistory->toPlainText() == sim.m_aiLog.join('\n')
+            && sim.m_aiHistory->verticalScrollBar()->maximum() == 0, "bounded selectable history");
+        sim.m_aiHistory->selectAll();
+        requireAi(sim.m_aiHistory->textCursor().selection().toPlainText() == sim.m_aiLog.join('\n'),
+            "copy across history entries");
+        sim.setAiEnabled(false);
+    }
+
     static void testModes()
     {
         TestPort port;
@@ -769,6 +818,7 @@ private:
         sim.m_panelPermission->setCurrentIndex(2);
         float bus = 24, fault = 0;
         int modeWrites = 0, sweeps = 0;
+        int rejection = 0;
         QHash<int, float> memory { { 0x11b, 10 }, { 0x11c, 250 }, { 0x101, 100 }, { 0x102, 50 },
             { 0x103, 60 } };
         int currentWrites = 0;
@@ -817,8 +867,17 @@ private:
                     }
                     port.receive(reply(FrameTypeParam, OpParamWriteOneResp, seq, frame.mid(8, 6)));
                 }
-            } else if (op == OpSweepStart)
+            } else if (op == OpSweepStart) {
                 ++sweeps;
+                auto payload = QByteArray::fromHex("010001001e000000803f");
+                payload[1] = frame.at(8);
+                if (rejection) {
+                    payload[0] = payload[2] = 0;
+                    payload[3] = char(rejection);
+                }
+                const auto response = reply(FrameTypeSweep, OpSweepConfigResp, seq, payload, rejection ? 6 : 0);
+                QTimer::singleShot(5, &port, [&, response] { port.receive(response); });
+            }
         };
         auto run = [&](QString mode) {
             auto result = sim.callAiTool("vl_request_run", { { "mode", mode } });
@@ -898,7 +957,7 @@ private:
                     value = 2;
                 if (id == 0x113)
                     value = 0.2;
-                if (id == 0x154)
+                if (id == 0x154 || id == 0x147)
                     value = 0.5;
                 if (id == 0x144)
                     value = 1;
@@ -943,6 +1002,12 @@ private:
             pump(75);
             requireAi(!sim.m_sweepRunning && sim.m_device.mode() == 0, "not stopped");
         }
+        rejection = 10;
+        const auto denied = sim.callAiTool("vl_request_run", { { "mode", "sweep_iq" } });
+        pump(75);
+        requireAi(denied["error"].toString().contains("Iq Ref sin")
+                && denied["error"].toString() == sim.m_analysisStatusLabel->text()
+                && !sim.m_sweepRunning && sim.m_device.mode() == 0, "specific sweep refusal and shutdown");
         sim.setAiEnabled(false);
         requireAi(AiPolicy::permissionLevel() == 2 && !sim.m_aiEnabled, "disable preserves L2 preference");
     }
@@ -1030,7 +1095,7 @@ private:
             "MCP gain review");
         w.invalidateGain(0x12a);
         w.m_diagnostics.clear();
-        w.refreshAi();
+        w.m_aiDiagnostics->clear();
         w.syncParameterFromDevice(0x12a, "speed kp");
         w.syncParameterFromDevice(0x12b, "speed ki");
         w.queryWaveCapabilities();

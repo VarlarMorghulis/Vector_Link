@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QSharedPointer>
 #include <QWidget>
+#include <limits>
 #include "waveformuistyle.h"
 #include "waveformcsv.h"
 
@@ -69,7 +70,8 @@ public:
     void updateChannelStyle(const PlotChannel &channel);
     void setEnabledChannels(const QStringList &channels);
     QStringList enabledChannels() const;
-    QVector<WaveformCsv::Sample> channelSnapshot(const QString &name, double minimumTime) const;
+    QVector<WaveformCsv::Sample> channelSnapshot(const QString &name, double minimumTime,
+        double maximumTime = std::numeric_limits<double>::infinity()) const;
     bool hasEnabledData() const;
     PlotAppendResult appendSamples(const QHash<QString, PlotSeriesBatch> &series);
     void clearData();

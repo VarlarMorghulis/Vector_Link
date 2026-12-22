@@ -198,15 +198,19 @@ QStringList AxisPlotWidget::enabledChannels() const
     return m_enabledChannels;
 }
 
-QVector<WaveformCsv::Sample> AxisPlotWidget::channelSnapshot(const QString &name, double minimumTime) const
+QVector<WaveformCsv::Sample> AxisPlotWidget::channelSnapshot(
+    const QString &name, double minimumTime, double maximumTime) const
 {
     QVector<WaveformCsv::Sample> result;
     const auto *graph = m_graphs.value(name, nullptr);
-    if (!graph) return result;
+    if (!graph || maximumTime < minimumTime) return result;
     const auto data = graph->data();
-    result.reserve(data->size());
-    for (auto it = data->constBegin(); it != data->constEnd(); ++it) {
-        if (it->key >= minimumTime && qIsFinite(it->value)) result.append({it->key, it->value});
+    // QCustomPlot normally includes one neighbour on each side for line drawing.
+    const auto first = data->findBegin(minimumTime, false);
+    const auto end = data->findEnd(maximumTime, false);
+    result.reserve(end - first);
+    for (auto it = first; it != end; ++it) {
+        if (qIsFinite(it->value)) result.append({it->key, it->value});
     }
     return result;
 }

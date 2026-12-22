@@ -215,10 +215,16 @@ int main()
         !sweepStatus.accepted ||
         sweepStatus.mode != SweepModeCurrent ||
         sweepStatus.state != 1 ||
+        sweepStatus.rejection != SweepRejection::Unspecified ||
         sweepStatus.pointCount != 30 ||
         !fuzzy(sweepStatus.fStartHz, 1.0f)) {
         return 16;
     }
+    configResp[0] = 0;
+    configResp[3] = 10;
+    if (!parseSweepConfigPayload(configResp, &sweepStatus) || sweepStatus.accepted ||
+        sweepStatus.rejection != SweepRejection::Limit)
+        return 31;
     configResp.chop(1);
     if (parseSweepConfigPayload(configResp, &sweepStatus)) {
         return 17;

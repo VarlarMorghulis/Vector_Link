@@ -138,6 +138,11 @@ int main(int argc, char **argv)
     debugWidget.appendSamples(history);
     const auto snapshot = debugWidget.channelSnapshot(QStringLiteral("ia"), 0.001);
     require(snapshot.size() == 3 && close(snapshot.first().time, 0.001), "60 second boundary incorrect");
+    const auto interval = debugWidget.channelSnapshot("ia", 0.001, 60.0);
+    require(interval.size() == 2 && interval.first().value == 2 && interval.last().value == 3,
+            "Waveform interval must include both endpoints without neighbouring samples");
+    require(debugWidget.channelSnapshot("ia", 0.002, 59.999).isEmpty()
+            && debugWidget.channelSnapshot("ia", 60.001, 0.0).isEmpty(), "Empty waveform intervals");
     debugWidget.trimBefore(0.001);
     require(debugWidget.channelSnapshot(QStringLiteral("ia"), 0).size() == 3, "History not trimmed");
     debugWidget.setEnabledChannels({});

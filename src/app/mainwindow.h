@@ -269,6 +269,7 @@ private:
     bool m_analysisPanelInitialized = false;
     int m_sweepMode = 0;
     int m_sweepPointCount = 0;
+    QString m_sweepStartError;
     bool m_syncingParameterUi = false;
     bool m_parameterPanelInitialized = false;
     bool m_debugPanelsInitialized = false;
@@ -427,8 +428,8 @@ private:
     QPushButton *m_aiIcon = nullptr;
     QLabel *m_aiStatus = nullptr;
     QLabel *m_aiPanelStatus = nullptr;
-    QLabel *m_aiDiagnostics = nullptr;
-    QLabel *m_aiHistory = nullptr;
+    class QTextEdit *m_aiDiagnostics = nullptr;
+    class QTextEdit *m_aiHistory = nullptr;
     QVBoxLayout *m_aiList = nullptr;
     class QVariantAnimation *m_aiMotion = nullptr;
     QHash<quint16, GainProposal> m_proposals;
@@ -449,7 +450,10 @@ private:
     bool m_aiResultIsProbe = false;
     bool m_aiWasConnected = false;
     void recordAiResult(const QString &tool, const QJsonObject &args, const QJsonObject &result);
-    void refreshAi();
+    void refreshAiStatus();
+    void refreshAiFeedback();
+    void refreshAiProposals();
+    void addAiEntry(const QString &entry, bool diagnosis = false);
     void bindGainEditors(QWidget *root);
     void acceptGain(quint16 id);
     void invalidateGain(int id);

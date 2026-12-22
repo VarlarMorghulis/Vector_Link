@@ -84,11 +84,18 @@ struct SweepPoint
     quint8 satFlags = 0;
 };
 
+// SWEEP_CFG_RESP byte 3, shared with foc_sweep.h. Older boards send zero.
+enum class SweepRejection : quint8 {
+    Unspecified = 0, Mode = 1, Active = 2, Fault = 3, ControlMode = 4, SensorlessIf = 5,
+    Points = 6, Frequency = 7, Periods = 8, Amplitude = 9, Limit = 10
+};
+
 struct SweepStatus
 {
     bool accepted = false;
     quint8 mode = 0;
     quint8 state = 0;
+    SweepRejection rejection = SweepRejection::Unspecified;
     quint16 pointCount = 0;
     float fStartHz = 0.0f;
 };

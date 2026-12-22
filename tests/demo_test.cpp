@@ -245,6 +245,11 @@ public:
         require(w.m_bodePlot->minus3dBFrequency(&bandwidth) && bandwidth > 350 && bandwidth < 550, "model bandwidth");
         capture(w, "sweep");
         w.m_analysisPages->setCurrentIndex(1);
+        w.syncParameterUiValueByKey("analysis/327", 0);
+        w.startSweep(false);
+        require(!w.m_sweepRunning && dev.mode() == 0 && w.m_analysisStatusLabel->text().contains("Speed Ref sin"),
+            "zero amplitude rejected before arming");
+        w.syncParameterUiValueByKey("analysis/327", 1);
         w.startSweep(false);
         require(w.m_sweepRunning, "start speed sweep");
         w.stopSweep();

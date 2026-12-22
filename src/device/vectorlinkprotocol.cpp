@@ -217,6 +217,7 @@ bool parseSweepConfigPayload(const QByteArray &payload, SweepStatus *status)
     parsed.accepted = quint8(payload.at(0)) != 0;
     parsed.mode = quint8(payload.at(1));
     parsed.state = quint8(payload.at(2));
+    parsed.rejection = SweepRejection(quint8(payload.at(3)));
     parsed.pointCount = readU16(payload, 4);
     parsed.fStartHz = readFloat32(payload, 6);
     *status = parsed;

@@ -25,6 +25,39 @@
 
 namespace {
 
+QString sweepRejectionText(quint8 status, const VectorLinkProtocol::SweepStatus &info)
+{
+    using namespace VectorLinkProtocol;
+    const bool speed = info.mode == SweepModeSpeed;
+    const QString axis = speed ? "Speed" : info.mode == SweepModeCurrentId ? "Id" : "Iq";
+    switch (info.rejection) {
+    case SweepRejection::Mode: return "固件不支持所选扫频模式。";
+    case SweepRejection::Active: return "已有扫频任务正在运行。";
+    case SweepRejection::Fault: return "设备存在故障，请检查顶部故障信息。";
+    case SweepRejection::ControlMode: return speed ? "设备未进入速度模式。" : "设备未进入电流模式。";
+    case SweepRejection::SensorlessIf: return "无感控制仍在 I/F 拖动阶段，速度环尚未闭环。";
+    case SweepRejection::Points: return "扫频点数应在 2 至 64 之间。";
+    case SweepRejection::Frequency:
+        return QString("频率需满足 0 < 起始频率 < 终止频率 ≤ %1 Hz。").arg(speed ? 1000 : 4000);
+    case SweepRejection::Periods: return "稳定周期数和积分周期数均需大于 0。";
+    case SweepRejection::Amplitude: return axis + " Ref sin 必须大于 0。";
+    case SweepRejection::Limit:
+        return QString("|%1 Ref dc| + %1 Ref sin 超过%2，请减小偏置或幅值。")
+            .arg(axis, speed ? "速度输出限值或最大转速" : "电流输出限值或最大相电流");
+    default: break;
+    }
+    // Legacy boards only reported the general protocol status.
+    switch (status) {
+    case 1: return "请求校验失败，请检查 USB 连接。";
+    case 2: case 9: return "扫频请求帧格式或长度错误。";
+    case 3: case 4: case 5: return "设备不支持此扫频指令，请检查固件版本。";
+    case 6: return "固件未提供具体超限项，请检查频率、周期数和激励峰值。";
+    case 7: return speed ? "设备禁止启动速度环扫频。" : "旧固件不支持在 MTPA/FW 开启时进行电流环扫频，请更新固件。";
+    case 8: return speed ? "请确认设备已进入速度模式且无感 I/F 拖动已结束。" : "请确认设备已进入电流模式。";
+    default: return "固件未提供可识别的拒绝原因，请检查设备状态和固件版本。";
+    }
+}
+
 enum class AnalysisRowRole
 {
     EditableParam,
@@ -712,6 +745,7 @@ QString MainWindow::sweepStartConfirmPrompt(int page) const
 
 void MainWindow::startSweep(bool confirmedByOperator)
 {
+    m_sweepStartError.clear();
     if (m_sweepRunning || m_sweepDisablePending) {
         return;
     }
@@ -724,6 +758,16 @@ void MainWindow::startSweep(bool confirmedByOperator)
 
     const int page = m_analysisPages ? m_analysisPages->currentIndex() : 0;
 
+    auto reject = [this](const QString &reason) {
+        m_sweepStartError = reason;
+        resetSweepUi(false, reason);
+    };
+    auto fieldName = [](quint16 id) {
+        for (const auto &d : VectorLinkParameters::all())
+            if (id == d.id)
+                return QString::fromUtf8(d.name);
+        return QStringLiteral("扫频参数");
+    };
     const auto connection = m_device.generation();
     const auto epoch = m_device.statusEpoch();
 
@@ -734,10 +778,8 @@ void MainWindow::startSweep(bool confirmedByOperator)
         }
         bool valueOk = false;
         const double parsed = binding.input->text().trimmed().toDouble(&valueOk);
-        if (!valueOk) {
-            StyledMessageDialog::warning(this,
-                                         QStringLiteral("参数无效"),
-                                         QStringLiteral("扫频参数中存在无法解析的数值，请检查后重试。"));
+        if (!valueOk || !std::isfinite(parsed) || !binding.input->hasAcceptableInput()) {
+            reject(fieldName(binding.paramId) + " 数值无效，请检查输入范围。");
             return;
         }
         const float value = binding.integer ? float(std::lround(parsed)) : float(parsed);
@@ -763,9 +805,13 @@ void MainWindow::startSweep(bool confirmedByOperator)
     const quint16 startId = (page == 0) ? 0x0148 : 0x014D;
     const quint16 endId = (page == 0) ? 0x0149 : 0x014E;
     if (!valueFor(startId, &fStart) || !valueFor(endId, &fEnd) || fStart <= 0.0 || fEnd <= fStart) {
-        StyledMessageDialog::warning(this,
-                                     QStringLiteral("扫频范围无效"),
-                                     QStringLiteral("起始频率必须大于 0，且终止频率必须大于起始频率。"));
+        reject("起始频率必须大于 0，且终止频率必须大于起始频率。");
+        return;
+    }
+    const quint16 amplitudeId = page == 1 ? 0x0147 : m_analysisCurrentAxisId ? 0x0154 : 0x0145;
+    double amplitude = 0;
+    if (!valueFor(amplitudeId, &amplitude) || !(amplitude > 0)) {
+        reject(fieldName(amplitudeId) + " 必须大于 0。");
         return;
     }
 
@@ -791,9 +837,7 @@ void MainWindow::startSweep(bool confirmedByOperator)
             || (m_runGuard && !m_runGuard())) return;
         float confirmed = 0.0f;
         if (!m_device.sendParameterWriteConfirmed(entry.first, entry.second, &confirmed)) {
-            StyledMessageDialog::warning(this,
-                                         QStringLiteral("参数写入失败"),
-                                         QStringLiteral("设备未确认参数写入，扫频未开始。"));
+            reject(QString("设备未确认写入 %1 = %2，扫频未开始。").arg(fieldName(entry.first)).arg(entry.second));
             return;
         }
     }
@@ -814,6 +858,8 @@ void MainWindow::startSweep(bool confirmedByOperator)
         confirmedMode != targetMode || m_device.error() || m_device.mode() != targetMode) {
         const bool stopped = connection == m_device.generation()
             && m_device.writeModeCommand(0) && m_device.mode() == 0;
+        reject(stopped ? tr("未能进入%1模式，已确认停机。").arg(page == 0 ? "电流" : "速度")
+                       : tr("模式切换失败，未确认停机，请立即检查设备状态。"));
         if (!m_runGuard)
             StyledMessageDialog::warning(this, tr("模式切换失败"), stopped ? tr("扫频未开始，已确认停机。")
                 : tr("未确认停机，请立即检查设备状态。"));
@@ -827,17 +873,18 @@ void MainWindow::startSweep(bool confirmedByOperator)
                                  ? (m_analysisCurrentAxisId ? VectorLinkProtocol::SweepModeCurrentId
                                                             : VectorLinkProtocol::SweepModeCurrent)
                                  : VectorLinkProtocol::SweepModeSpeed;
-    if (!m_device.sendSweepStart(sweepMode, VectorLinkProtocol::SweepFlagNone)) {
-        const bool stopped = m_device.writeModeCommand(0) && m_device.mode() == 0;
-        StyledMessageDialog::warning(this, tr("发送失败"), stopped ? tr("扫频启动失败，已确认停机。")
-            : tr("扫频启动失败，未确认停机。请立即检查设备状态。"));
-        return;
-    }
-
+    // A transport can deliver its response synchronously inside sendSweepStart.
     m_sweepMode = page;
     m_sweepPointCount = 0;
     m_sweepRunning = true;
-    resetSweepUi(true, QStringLiteral("扫频进行中…"));
+    resetSweepUi(true, QStringLiteral("正在请求扫频…"));
+    if (!m_device.sendSweepStart(sweepMode, VectorLinkProtocol::SweepFlagNone)) {
+        m_sweepRunning = false;
+        const bool stopped = m_device.writeModeCommand(0) && m_device.mode() == 0;
+        reject(stopped ? tr("扫频指令发送失败，已确认停机。") : tr("扫频指令发送失败，未确认停机，请立即检查设备状态。"));
+        if (!m_runGuard)
+            StyledMessageDialog::warning(this, tr("发送失败"), m_sweepStartError);
+    }
 }
 
 void MainWindow::stopSweep()
@@ -899,17 +946,20 @@ void MainWindow::exportSweepCsv()
 
 void MainWindow::onSweepConfigured(quint8 status, const VectorLinkProtocol::SweepStatus &info)
 {
-    if (!info.accepted) {
+    if (!info.accepted || status != 0) {
         m_sweepRunning = false;
         if (m_bodePlot) {
             m_bodePlot->clearData();
         }
-        resetSweepUi(false,
-                     QStringLiteral("设备拒绝了扫频请求（状态码 %1）。").arg(int(status)));
+        m_sweepStartError = QStringLiteral("扫频被拒绝，") + sweepRejectionText(status, info);
+        resetSweepUi(false, m_sweepStartError);
         scheduleSweepDisable();
         return;
     }
-    m_sweepPointCount = int(info.pointCount);
+    if (m_sweepRunning && info.state != 0) {
+        m_sweepPointCount = int(info.pointCount);
+        resetSweepUi(true, QStringLiteral("扫频进行中…"));
+    }
 }
 
 void MainWindow::onSweepPointReceived(const VectorLinkProtocol::SweepPoint &point)

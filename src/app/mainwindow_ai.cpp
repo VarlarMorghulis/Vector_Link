@@ -5,7 +5,8 @@
 #include <QStyledItemDelegate>
 #include <QSettings>
 #include "styledmessagedialog.h"
-#include <QTextDocument>
+#include <QAbstractTextDocumentLayout>
+#include <QTextEdit>
 #include "mcpbridge.h"
 #include <QApplication>
 #include <QBoxLayout>
@@ -206,22 +207,72 @@ QLabel *plain(const QString &value)
     return label;
 }
 
-// Metadata and content share one selectable document. Never render MCP data as markup.
-void showEntries(QLabel *label, const QStringList &entries, const QString &empty)
+// Keep one selectable document. Only lay out the incoming entry, even at the history limit.
+QTextEdit *historyView()
 {
-    QString html;
-    for (const auto &entry : entries) {
-        const int split = entry.indexOf('\n');
-        const QString meta = split < 0 ? entry.left(8) : entry.left(split);
-        const QString body = split < 0 ? entry.mid(8).trimmed() : entry.mid(split + 1);
-        html += "<p style='margin:0 0 3px;color:#777777;font-size:11px'>" + meta.toHtmlEscaped()
-            + "</p><p style='margin:0 0 14px;line-height:135%'>"
-            + body.toHtmlEscaped().replace('\n', "<br>") + "</p>";
+    auto *view = new QTextEdit;
+    view->setReadOnly(true);
+    view->setUndoRedoEnabled(false);
+    view->setFrameShape(QFrame::NoFrame);
+    view->setFocusPolicy(Qt::ClickFocus);
+    view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    view->setStyleSheet("QTextEdit{color:#262626;background:transparent;border:0;font-size:13px;}");
+    view->document()->setDocumentMargin(0);
+    QObject::connect(view->document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
+        view, [view](const QSizeF &size) { view->setFixedHeight(qCeil(size.height())); });
+    return view;
+}
+
+void prependEntry(QTextEdit *view, const QString &entry, bool first, bool evict)
+{
+    // Exactly two blocks per entry. Keep line breaks inside the body and treat Agent text as plain text.
+    const int split = entry.indexOf('\n');
+    const QString meta = split < 0 ? entry.left(8) : entry.left(split);
+    QString body = split < 0 ? entry.mid(8).trimmed() : entry.mid(split + 1);
+    body.replace("\r\n", "\n").replace('\r', '\n').replace('\n', QChar::LineSeparator)
+        .replace(QChar::ParagraphSeparator, QChar::LineSeparator);
+    QTextCursor cursor(view->document());
+    cursor.beginEditBlock();
+    if (first) {
+        cursor.select(QTextCursor::Document);
+        cursor.removeSelectedText();
+    } else {
+        cursor.insertBlock();
+        cursor.movePosition(QTextCursor::Start);
     }
-    if (html.isEmpty())
-        html = "<span style='color:#888888'>" + empty.toHtmlEscaped() + "</span>";
-    if (label->text() != html)
-        label->setText(html);
+    QTextBlockFormat header;
+    header.setBottomMargin(3);
+    cursor.setBlockFormat(header);
+    QTextCharFormat small;
+    small.setForeground(QColor("#777777"));
+    small.setProperty(QTextFormat::FontPixelSize, 11);
+    cursor.insertText(meta, small);
+    QTextBlockFormat content;
+    content.setLineHeight(135, QTextBlockFormat::ProportionalHeight);
+    content.setBottomMargin(14);
+    cursor.insertBlock(content, QTextCharFormat());
+    cursor.insertText(body);
+    if (evict) {
+        cursor.movePosition(QTextCursor::End);
+        cursor.movePosition(QTextCursor::PreviousBlock, QTextCursor::KeepAnchor, 2);
+        cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+    }
+    cursor.endEditBlock();
+}
+
+void loadEntries(QTextEdit *view, const QStringList &entries, const QString &empty)
+{
+    if (entries.isEmpty()) {
+        view->setHtml("<span style='color:#888888'>" + empty.toHtmlEscaped() + "</span>");
+        return;
+    }
+    // The drawer may first open after a long polling session.
+    view->document()->setLayoutEnabled(false);
+    for (auto it = entries.crbegin(); it != entries.crend(); ++it)
+        prependEntry(view, *it, it == entries.crbegin(), false);
+    view->document()->setLayoutEnabled(true);
 }
 
 QString stamp() { return QTime::currentTime().toString("HH:mm:ss   "); }
@@ -240,10 +291,10 @@ void MainWindow::setAiEnabled(bool enabled)
                     recordAiResult(name, args, result);
                 return result;
             });
-        connect(m_mcp, &McpServer::statusChanged, this, &MainWindow::refreshAi);
+        connect(m_mcp, &McpServer::statusChanged, this, &MainWindow::refreshAiStatus);
         connect(&m_device, &DeviceSession::transportReset, this, [this] {
             m_proposals.clear();
-            refreshAi();
+            refreshAiProposals();
         });
         connect(&m_device, &DeviceSession::parameterWriteStarted, this, &MainWindow::invalidateGain);
     }
@@ -255,6 +306,13 @@ void MainWindow::setAiEnabled(bool enabled)
         m_proposals.clear();
         m_diagnostics.clear();
         m_aiLog.clear();
+        if (m_aiPanel) {
+            loadEntries(m_aiDiagnostics, m_diagnostics, "暂无诊断");
+            loadEntries(m_aiHistory, m_aiLog, "暂无操作");
+            refreshAiFeedback();
+        }
+        if (m_mcp)
+            refreshAiProposals();
     }
     if (m_mcp)
         m_mcp->enable(enabled && QSettings().value("ai/mcpEnabled", true).toBool());
@@ -457,20 +515,15 @@ void MainWindow::createAiPanel()
         heading->setProperty("heading", true);
         feed->addWidget(heading);
     };
-    auto entries = [feed] {
-        auto *label = plain({});
-        label->setTextFormat(Qt::RichText);
-        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        feed->addWidget(label);
-        return label;
-    };
     section("诊断记录");
-    m_aiDiagnostics = entries();
+    m_aiDiagnostics = historyView();
+    feed->addWidget(m_aiDiagnostics);
     section("参数建议");
     m_aiList = new QVBoxLayout;
     feed->addLayout(m_aiList);
     section("操作记录");
-    m_aiHistory = entries();
+    m_aiHistory = historyView();
+    feed->addWidget(m_aiHistory);
     feed->addStretch();
     scroll->setWidget(body);
     layout->addWidget(scroll, 1);
@@ -489,11 +542,16 @@ void MainWindow::createAiPanel()
     m_clearAiLog->setCursor(Qt::PointingHandCursor);
     connect(m_clearAiLog, &QPushButton::clicked, this, [this] {
         m_aiLog.clear();
-        refreshAi();
+        loadEntries(m_aiHistory, m_aiLog, "暂无操作");
+        m_clearAiLog->setEnabled(false);
     });
     footer->addWidget(m_clearAiLog, 0, Qt::AlignTop);
     layout->addLayout(footer);
-    refreshAi();
+    loadEntries(m_aiDiagnostics, m_diagnostics, "暂无诊断");
+    loadEntries(m_aiHistory, m_aiLog, "暂无操作");
+    refreshAiStatus();
+    refreshAiFeedback();
+    refreshAiProposals();
 }
 
 void MainWindow::changeAiPermission(int level)
@@ -508,7 +566,7 @@ void MainWindow::changeAiPermission(int level)
     showRunNotice(this, level == AiPolicy::Run && m_aiEnabled);
     if (level < AiPolicy::Assist) {
         m_proposals.clear();
-        refreshAi();
+        refreshAiProposals();
     }
 }
 
@@ -529,11 +587,36 @@ void MainWindow::invalidateGain(int id)
         for (int i = 0x124; i <= 0x127; ++i)
             changed |= m_proposals.remove(i) > 0;
     if (changed)
-        refreshAi();
+        refreshAiProposals();
+}
+
+void MainWindow::addAiEntry(const QString &entry, bool diagnosis)
+{
+    auto &entries = diagnosis ? m_diagnostics : m_aiLog;
+    auto *view = diagnosis ? m_aiDiagnostics : m_aiHistory;
+    const int capacity = diagnosis ? 30 : 80;
+    const bool evict = entries.size() == capacity;
+    if (view)
+        prependEntry(view, entry, entries.isEmpty(), evict);
+    if (evict)
+        entries.removeLast();
+    entries.prepend(entry);
+    if (!diagnosis && m_clearAiLog)
+        m_clearAiLog->setEnabled(true);
 }
 
 void MainWindow::recordAiResult(const QString &tool, const QJsonObject &args, const QJsonObject &result)
 {
+    const bool failed = result.contains("error");
+    const bool probe = tool == "vl_get_ui_state" || tool == "vl_get_status";
+    const bool readback = tool == "vl_query_waveform" || tool == "vl_get_telemetry"
+        || tool == "vl_get_parameters" || tool == "vl_get_bode";
+    if (!failed) {
+        if (tool == "vl_get_parameters" && !args.contains("ids"))
+            return;
+        if (probe && !m_lastAiResult.isEmpty() && (!m_aiResultIsProbe || tool == "vl_get_ui_state"))
+            return;
+    }
     const auto keys = [](const QJsonArray &items) {
         QStringList list;
         for (const auto &v : items)
@@ -544,7 +627,7 @@ void MainWindow::recordAiResult(const QString &tool, const QJsonObject &args, co
     const auto channels = keys(args.value("channels").toArray());
     const auto stream = result.value("streaming").toBool() ? QStringLiteral("采集中") : QStringLiteral("未采集");
     QString text;
-    if (result.contains("error")) {
+    if (failed) {
         text = "未完成 · " + tool.mid(3) + "\n" + result.value("error").toString();
     } else if (tool == "vl_report_diagnosis") {
         text = args.value("summary").toString().simplified();
@@ -558,7 +641,7 @@ void MainWindow::recordAiResult(const QString &tool, const QJsonObject &args, co
     } else if (tool == "vl_get_telemetry" || tool == "vl_query_waveform") {
         const auto series = result.value("series").toObject();
         QStringList values;
-        for (auto it = series.begin(); it != series.end(); ++it) {
+        for (auto it = series.begin(); it != series.end() && values.size() < 2; ++it) {
             const auto row = it.value().toObject();
             QString label = it.key();
             for (const auto &channel : std::as_const(m_math))
@@ -567,11 +650,13 @@ void MainWindow::recordAiResult(const QString &tool, const QJsonObject &args, co
             values << label + " " + QString::number(row.value("mean").toDouble(), 'g', 5)
                 + " " + row.value("unit").toString();
         }
-        text = (tool == "vl_get_telemetry" ? "实测均值 · " : "波形均值 · ") + values.join("，");
+        text = "均值 · " + values.join("，");
+        if (series.size() > values.size())
+            text += QString(" 等 %1 路").arg(series.size());
     } else if (tool == "vl_get_parameters") {
         const auto rows = result.value("parameters").toArray();
-        if (!args.contains("ids"))
-            text = QString("已读取参数目录 · %1 项").arg(rows.size());
+        if (rows.size() > 2)
+            text = QString("已回读 %1 项参数").arg(rows.size());
         else {
             QStringList values;
             for (const auto &v : rows) {
@@ -581,10 +666,6 @@ void MainWindow::recordAiResult(const QString &tool, const QJsonObject &args, co
             }
             text = "设备回读 · " + values.join("，");
         }
-    } else if (tool == "vl_get_channels") {
-        text = QString("已读取 %1 个波形通道").arg(result.value("channels").toArray().size());
-    } else if (tool == "vl_get_mode_fields") {
-        text = args.value("mode").toString() + QString(" · %1 个可编辑字段").arg(result.value("fields").toArray().size());
     } else if (tool == "vl_start_stream") {
         text = "已开启波形采集 · " + keys(result.value("sources").toArray());
     } else if (tool == "vl_stop_stream") {
@@ -597,10 +678,6 @@ void MainWindow::recordAiResult(const QString &tool, const QJsonObject &args, co
         text = "已" + verbs.value(action) + "数学通道 · " + result.value("name").toString(args.value("key").toString());
         if (args.contains("expression"))
             text += " = " + args.value("expression").toString();
-    } else if (tool == "vl_set_channel_style") {
-        text = "已更新通道样式 · " + args.value("key").toString();
-    } else if (tool == "vl_set_viewport") {
-        text = QString("已调整波形视窗 · %1 s").arg(result.value("span_s").toDouble());
     } else if (tool == "vl_get_bode") {
         text = QString("已读取扫频结果 · %1 个频点").arg(result.value("count").toInt());
     } else if (tool == "vl_propose_parameters") {
@@ -612,39 +689,30 @@ void MainWindow::recordAiResult(const QString &tool, const QJsonObject &args, co
         text = "已提交启动请求 · " + args.value("mode").toString();
     } else if (tool == "vl_stop_run") {
         text = result.value("stopped").toBool() ? "已确认停机" : "已提交停止请求";
-    } else if (tool == "vl_set_ai_panel") {
-        text = args.value("open").toBool() ? "已展开调试助手" : "已收起调试助手";
-    } else if (tool == "vl_focus_parameter") {
-        text = QString("已定位参数 · ID %1").arg(args.value("id").toInt());
     } else {
-        text = "已切换页面 · " + result.value("page").toString() + " " + result.value("tab").toString();
+        // Skip routine discovery, navigation and styling.
+        return;
     }
     const auto prefix = stamp() + m_mcp->clientName();
     const auto entry = prefix + "\n" + text.left(1500);
-    // Passive polling must not replace the most recent outcome or fill the log.
-    const bool probe = tool == "vl_get_ui_state" || tool == "vl_get_status";
-    if (probe && !result.contains("error")) {
-        if (!m_lastAiResult.isEmpty() && !m_aiResultIsProbe)
-            return;
-        if (m_aiResultIsProbe && tool == "vl_get_ui_state")
-            return;
-        m_aiResultIsProbe = true;
-    } else {
-        m_aiResultIsProbe = false;
-        if (tool != "vl_report_diagnosis" || result.contains("error"))
-            m_aiLog.prepend(entry);
-    }
+    // Successful reads update the live summary only. Keep actions, failures and diagnoses separate.
+    if (failed && (probe || readback) && m_lastAiResult.mid(8) == entry.mid(8))
+        return;
+    m_aiResultIsProbe = probe && !failed;
+    if (failed || (!probe && !readback && tool != "vl_report_diagnosis"))
+        addAiEntry(entry);
     m_lastAiResult = entry;
-    refreshAi();
+    refreshAiFeedback();
 }
 
-void MainWindow::refreshAi()
+void MainWindow::refreshAiStatus()
 {
     const QString status = m_mcp ? m_mcp->status() : QStringLiteral("未启用");
     const bool connected = m_mcp && m_mcp->hasClient();
     if (connected && !m_aiWasConnected) {
         m_aiResultIsProbe = false;
         m_lastAiResult.clear();
+        refreshAiFeedback();
     }
     m_aiWasConnected = connected;
     const bool active = connected || (m_mcp && m_mcp->recentlyActive());
@@ -655,6 +723,19 @@ void MainWindow::refreshAi()
         .arg(ink, background));
     m_aiDisconnect->setVisible(connected);
     m_aiDisconnect->setEnabled(connected);
+    if (!m_aiPanel)
+        return;
+    m_aiPanelStatus->parentWidget()->setStyleSheet(
+        QString("#aiConnection{background:%1;border-radius:11px;}").arg(background));
+    m_aiPanelStatus->setStyleSheet(QString("color:%1;background:transparent;").arg(ink));
+    m_aiPanelStatus->setText("MCP   ·   " + status);
+    auto *release = m_aiPanel->findChild<QPushButton *>("releaseAiClient");
+    release->setVisible(connected);
+    release->setEnabled(connected);
+}
+
+void MainWindow::refreshAiProposals()
+{
     for (auto *input : findChildren<QLineEdit *>()) {
         const int id = input->property("gainParamId").toInt();
         const auto *d = GainProposal::descriptor(id);
@@ -689,29 +770,8 @@ void MainWindow::refreshAi()
         badge->setToolTip(QStringLiteral("采纳并写入 RAM"));
         badge->show();
     }
-    while (m_aiLog.size() > 80)
-        m_aiLog.removeLast();
     if (!m_aiPanel)
         return;
-    m_aiPanelStatus->parentWidget()->setStyleSheet(
-        QString("#aiConnection{background:%1;border-radius:11px;}").arg(background));
-    m_aiPanelStatus->setStyleSheet(QString("color:%1;background:transparent;").arg(ink));
-    m_aiPanelStatus->setText("MCP   ·   " + status);
-    auto *release = m_aiPanel->findChild<QPushButton *>("releaseAiClient");
-    release->setVisible(connected);
-    release->setEnabled(connected);
-    m_clearAiLog->setEnabled(!m_aiLog.isEmpty());
-    const auto meta = m_lastAiResult.section('\n', 0, 0);
-    const auto latest = m_lastAiResult.isEmpty() ? QStringLiteral("等待外部 Agent 操作或回传结论")
-                                                  : m_lastAiResult.section('\n', 1);
-    const QString elidedMeta = m_aiResultMeta->fontMetrics().elidedText(meta, Qt::ElideRight, 175);
-    m_aiResultMeta->setText(elidedMeta);
-    m_aiResultMeta->setToolTip(elidedMeta == meta ? QString() : meta);
-    const bool truncatedLatest = latest.size() > 80;
-    m_aiResult->setText(truncatedLatest ? latest.left(79) + "…" : latest);
-    m_aiResult->setToolTip(truncatedLatest ? latest : QString());
-    showEntries(m_aiDiagnostics, m_diagnostics, "暂无诊断");
-    showEntries(m_aiHistory, m_aiLog, "暂无操作");
     while (auto *item = m_aiList->takeAt(0)) {
         item->widget()->hide();
         item->widget()->deleteLater();
@@ -742,11 +802,27 @@ void MainWindow::refreshAi()
         box->addLayout(row);
         connect(go, &QPushButton::clicked, this, [this, id = p.id] { locateGain(id); });
         connect(ignore, &QPushButton::clicked, this, [this, id = p.id] {
-            m_aiLog.prepend(stamp() + QStringLiteral("已忽略 ") + GainProposal::descriptor(id)->name);
+            addAiEntry(stamp() + QStringLiteral("已忽略 ") + GainProposal::descriptor(id)->name);
             invalidateGain(id);
         });
         m_aiList->addWidget(card);
     }
+}
+
+void MainWindow::refreshAiFeedback()
+{
+    if (!m_aiPanel)
+        return;
+    m_clearAiLog->setEnabled(!m_aiLog.isEmpty());
+    const auto meta = m_lastAiResult.section('\n', 0, 0);
+    const auto latest = m_lastAiResult.isEmpty() ? QStringLiteral("等待外部 Agent 操作或回传结论")
+                                                  : m_lastAiResult.section('\n', 1);
+    const QString elidedMeta = m_aiResultMeta->fontMetrics().elidedText(meta, Qt::ElideRight, 175);
+    m_aiResultMeta->setText(elidedMeta);
+    m_aiResultMeta->setToolTip(elidedMeta == meta ? QString() : meta);
+    const bool truncatedLatest = latest.size() > 80;
+    m_aiResult->setText(truncatedLatest ? latest.left(79) + "…" : latest);
+    m_aiResult->setToolTip(truncatedLatest ? latest : QString());
 }
 
 void MainWindow::locateGain(quint16 id)
@@ -792,9 +868,9 @@ void MainWindow::acceptGain(quint16 id)
     m_proposals.remove(id);
     if (error.isEmpty())
         syncParameterUiValueByKey(QString::fromUtf8(d->name).toLower(), actual);
-    m_aiLog.prepend(stamp() + QString::fromUtf8(d->name) + "  "
+    addAiEntry(stamp() + QString::fromUtf8(d->name) + "  "
         + (error.isEmpty() ? QStringLiteral("已回读 RAM  ") + display(actual, d->decimals) : error));
     if (!error.isEmpty())
         StyledMessageDialog::warning(this, QStringLiteral("参数未确认"), error);
-    refreshAi();
+    refreshAiProposals();
 }

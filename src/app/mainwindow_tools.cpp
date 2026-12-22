@@ -148,11 +148,8 @@ QJsonObject MainWindow::callAiTool(const QString &name, const QJsonObject &args)
         if (summary.isEmpty())
             return failure("Empty diagnosis");
         const QString evidence = args.value("evidence").toString().trimmed();
-        m_diagnostics.prepend(QTime::currentTime().toString("HH:mm:ss   ") + (m_mcp ? m_mcp->clientName() : QString()) + "\n" + summary
-            + (evidence.isEmpty() ? QString() : "\n" + evidence));
-        while (m_diagnostics.size() > 30)
-            m_diagnostics.removeLast();
-        refreshAi();
+        addAiEntry(QTime::currentTime().toString("HH:mm:ss   ") + (m_mcp ? m_mcp->clientName() : QString())
+            + "\n" + summary + (evidence.isEmpty() ? QString() : "\n" + evidence), true);
         return { { "reported", true } };
     }
     if (name == "vl_propose_parameters") {
@@ -177,7 +174,7 @@ QJsonObject MainWindow::callAiTool(const QString &name, const QJsonObject &args)
         if (!AiPolicy::permits(name))
             return failure("Permission changed");
         m_proposals.insert(id, p);
-        refreshAi();
+        refreshAiProposals();
         return { { "pending_human_review", true }, { "name", d->name } };
     }
     return controlTool(name, args);
@@ -201,9 +198,7 @@ QJsonObject MainWindow::queryWaveform(const QJsonObject &args)
             if (requested.isEmpty() ? !axis.plot->enabledChannels().contains(ch.name)
                                     : !requested.contains(ch.name))
                 continue;
-            auto samples = axis.plot->channelSnapshot(ch.name, start);
-            while (!samples.isEmpty() && samples.last().time > end)
-                samples.removeLast();
+            const auto samples = axis.plot->channelSnapshot(ch.name, start, end);
             if (samples.isEmpty())
                 continue;
             double low = samples.first().value, high = low, sum = 0, squares = 0;
