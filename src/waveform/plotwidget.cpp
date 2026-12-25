@@ -35,10 +35,11 @@ AxisPlotWidget::AxisPlotWidget(QWidget *parent)
     m_plot->setMinimumSize(1, 1);
     m_plot->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     m_plot->axisRect()->setBackground(QColor("#ffffff"));
-    // Keep all waveform plot rectangles aligned. The first plot needs the
-    // larger right margin for its voltage axis, so the single-axis plots use
-    // the same fixed side margins.
+    // The voltage axis can grow beyond the common minimum for longer ticks.
     m_plot->axisRect()->setAutoMargins(QCP::msTop | QCP::msBottom);
+    auto minimumMargins = m_plot->axisRect()->minimumMargins();
+    minimumMargins.setRight(PlotAreaRightMargin);
+    m_plot->axisRect()->setMinimumMargins(minimumMargins);
     m_plot->axisRect()->setMargins(QMargins(PlotAreaLeftMargin,
                                             0,
                                             PlotAreaRightMargin,
@@ -87,6 +88,19 @@ AxisPlotWidget::AxisPlotWidget(QWidget *parent)
     setZoomDirections(true, true);
 }
 
+void AxisPlotWidget::alignRightMarginWith(AxisPlotWidget *source)
+{
+    connect(source->m_plot, &QCustomPlot::afterLayout, this, [this, source] {
+        const int right = source->m_plot->axisRect()->margins().right();
+        auto margins = m_plot->axisRect()->margins();
+        if (margins.right() == right)
+            return;
+        margins.setRight(right);
+        m_plot->axisRect()->setMargins(margins);
+        queueReplot();
+    });
+}
+
 void AxisPlotWidget::setAxisInfo(const QString &title,
                                  const QString &unit,
                                  const QString &rightTitle,
@@ -97,7 +111,12 @@ void AxisPlotWidget::setAxisInfo(const QString &title,
     m_plot->yAxis->setLabel(leftLabel);
     m_physicalRight = m_hasRightAxis = !rightTitle.isEmpty();
     m_plot->yAxis2->setVisible(m_hasRightAxis);
+    m_plot->axisRect()->setAutoMargins(QCP::msTop | QCP::msBottom |
+                                       (m_hasRightAxis ? QCP::msRight : QCP::msNone));
     if (m_hasRightAxis) {
+        m_plot->yAxis2->setTickLabelPadding(5);
+        m_plot->yAxis2->setLabelPadding(5);
+        m_plot->yAxis2->setPadding(4);
         m_plot->yAxis2->setLabel(rightUnit.isEmpty()
                                     ? rightTitle.toLower()
                                     : QStringLiteral("%1 (%2)").arg(rightTitle.toLower(), rightUnit));

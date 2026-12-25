@@ -220,6 +220,8 @@ QWidget *MainWindow::createPlotPanel()
     m_axes.last().plot->setAutoScaleMinimumTickScale(0.0001);
 
     for (AxisUi &axis : m_axes) {
+        if (axis.plot != m_axes.first().plot)
+            axis.plot->alignRightMarginWith(m_axes.first().plot);
         plotLayout->addWidget(axis.wrap, 1);
         for (QAction *action : axis.actions) {
             if (action->isChecked()) {

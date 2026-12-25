@@ -1,6 +1,7 @@
 #include "binarychoicebutton.h"
 #include "mainwindow.h"
 #include "channelwidgets.h"
+#include "numericinput.h"
 #include "styledmessagedialog.h"
 #include "uiiconutils.h"
 
@@ -589,6 +590,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         unit->setObjectName("debugParamUnit");
         unit->setVisible(spec.unit[0] != '\0');
         inputLayout->addWidget(unit, 0, Qt::AlignVCenter);
+        NumericInput::bindClickFocus(input, unit);
         inputLayout->addStretch(1);
         registerSync(syncKey, row, [input, spec](double value) {
             const QSignalBlocker blocker(input);
@@ -705,8 +707,8 @@ QWidget *MainWindow::createControlCard()
          "A"},
         {"Speed Mode",
          {{"Speed Ref", "0", "Turns/s", "速度设定值及滑条范围受 Speed Output Limit 限制", "speed ref", 0, 0, true, 2, "", true, 0x0129, true, speedLimit},
-          {"Speed Kp", "0.05", "", "速度环比例系数", "speed kp", 0.01, 2.0, true, 3, "", true, 0x012A},
-          {"Speed Ki", "0.5", "", "速度环积分系数", "speed ki", 0.0, 2.0, true, 3, "", true, 0x012B},
+          {"Speed Kp", "0.25", "", "速度环比例系数", "speed kp", 0.001, 80.0, true, 3, "", true, 0x012A},
+          {"Speed Ki", "2.5", "", "速度环积分系数", "speed ki", 0.0, 80.0, true, 3, "", true, 0x012B},
           {"Ramp Enable", "enable", "", "速度爬升使能", "ramp enable", 0.0, 0.0, false, 0, "enable;disable", true, 0x012C},
           {"Speed Acc", "50", "Turns/s", "速度环加速度", "speed acc", 0.0, 1000.0, true, 2, "", true, 0x012D},
           {"Speed Dec", "50", "Turns/s", "速度环减速度", "speed dec", 0.0, 1000.0, true, 2, "", true, 0x012E},
@@ -719,8 +721,8 @@ QWidget *MainWindow::createControlCard()
         {"Position Mode",
          {{"Pos Ref", "0", "Turns", "位置设定值", "pos ref", 0.0, 0.0, false, 3, "", true, 0x012F},
           {"Pos Zero Point", "0", "Turns", "位置环零点", "pos zero point", 0.0, 0.0, false, 3, "", true, 0x0130, false},
-          {"Speed Kp", "0.05", "", "速度环比例系数", "speed kp", 0.01, 2.0, true, 3, "", true, 0x012A},
-          {"Speed Ki", "0.5", "", "速度环积分系数", "speed ki", 0.0, 2.0, true, 3, "", true, 0x012B},
+          {"Speed Kp", "0.25", "", "速度环比例系数", "speed kp", 0.001, 80.0, true, 3, "", true, 0x012A},
+          {"Speed Ki", "2.5", "", "速度环积分系数", "speed ki", 0.0, 80.0, true, 3, "", true, 0x012B},
           {"Pos Kp", "0.1", "", "位置环比例系数", "pos kp", 0.01, 100.0, true, 3, "", true, 0x0131},
           {"Pos Kd", "0", "", "位置环微分系数", "pos kd", 0.0, 5.0, true, 2, "", true, 0x0132},
           {"Pos Acc", "10", "Turns/s", "位置环加速度", "pos acc", 0.0, 200.0, true, 2, "", true, 0x0133},
@@ -1123,7 +1125,15 @@ QWidget *MainWindow::createControlCard()
     runStopLayout->setContentsMargins(0, 0, 0, 0);
     runStopLayout->setSpacing(34);
     runStopLayout->addStretch(1);
-    auto currentModeIndex = std::make_shared<int>(0);
+    auto currentModeIndex = std::make_shared<int>(-1);
+    struct SliderRange {
+        double lower;
+        double upper;
+    };
+    QVector<SliderRange> defaultRanges;
+    for (const auto &mode : modes)
+        defaultRanges.append(SliderRange{mode.minimum, mode.maximum});
+    auto sliderRanges = std::make_shared<QVector<SliderRange>>(defaultRanges);
     auto *runButton = makeIconButton(runStopPanel,
                                      QStringLiteral("debugRunStopButton"),
                                      QStringLiteral(":/debug_run.png"),
@@ -1306,13 +1316,19 @@ QWidget *MainWindow::createControlCard()
     auto *setpointFlushTimer = new QTimer(card);
     setpointFlushTimer->setObjectName(QStringLiteral("debugSetpointFlushTimer"));
     setpointFlushTimer->setSingleShot(true);
-    m_resetDebugSliderState = [slider, minimumInput, maximumInput, modes, currentModeIndex, lastSentSetpoints, sliderDragAborted, setpointFlushTimer]() {
+    m_resetDebugSliderState = [slider, minimumInput, maximumInput, modes, currentModeIndex, sliderRanges, lastSentSetpoints, sliderDragAborted, setpointFlushTimer]() {
         setpointFlushTimer->stop();
         for (double &entry : *lastSentSetpoints) {
             entry = std::numeric_limits<double>::quiet_NaN();
         }
         if (slider && slider->isSliderDown()) {
             *sliderDragAborted = true;
+        }
+        // A stop also zeros references for modes whose slider is currently hidden.
+        for (int i : {0, 1}) {
+            auto &range = (*sliderRanges)[i];
+            range.lower = std::min(range.lower, 0.0);
+            range.upper = std::max(range.upper, 0.0);
         }
         const int index = *currentModeIndex;
         if ((index == 0 || index == 1) && minimumInput && maximumInput) {
@@ -1455,20 +1471,24 @@ QWidget *MainWindow::createControlCard()
         sendSetpointFromSlider(false);
     };
 
-    // Editing a bound must never send a new command. Stop any pending drag write.
-    auto updateRange = [slider, minimumInput, maximumInput, currentModeIndex, modes, refInputs, setpointFlushTimer](bool reset) {
+    auto rememberRange = [minimumInput, maximumInput, currentModeIndex, modes, sliderRanges] {
         const int index = *currentModeIndex;
-        if (index < 0 || index >= 3) return;
+        if (index < 0 || index >= modes.size() || modes.at(index).refIndex < 0) return;
+        bool okLo = false, okHi = false;
+        const double lo = minimumInput->text().toDouble(&okLo);
+        const double hi = maximumInput->text().toDouble(&okHi);
+        if (okLo && okHi && std::isfinite(lo) && std::isfinite(hi) && lo < hi)
+            (*sliderRanges)[index] = {lo, hi};
+    };
+
+    // Recheck output limits because they may have changed on another page.
+    auto showRange = [slider, minimumInput, maximumInput, currentModeIndex, modes, refInputs, setpointFlushTimer, sliderRanges] {
+        const int index = *currentModeIndex;
+        if (index < 0 || index >= modes.size() || modes.at(index).refIndex < 0) return;
         const auto &mode = modes.at(index);
         const auto &ref = mode.params.at(mode.refIndex);
         setpointFlushTimer->stop();
-        bool okLo = false, okHi = false;
-        double lo = minimumInput->text().toDouble(&okLo);
-        double hi = maximumInput->text().toDouble(&okHi);
-        if (reset || !okLo || !okHi || !std::isfinite(lo) || !std::isfinite(hi)) {
-            lo = mode.minimum;
-            hi = mode.maximum;
-        }
+        auto &[lo, hi] = (*sliderRanges)[index];
         if (ref.outputLimit) {
             lo = std::clamp(lo, ref.lower(), ref.upper());
             hi = std::clamp(hi, ref.lower(), ref.upper());
@@ -1484,7 +1504,14 @@ QWidget *MainWindow::createControlCard()
         const QSignalBlocker blocker(slider);
         slider->setValue(valueToSlider(refInputs.at(index)->text().toDouble(), lo, hi));
     };
-    m_restoreDebugRange = [updateRange] { updateRange(true); };
+    auto commitRange = [rememberRange, showRange] {
+        rememberRange();
+        showRange();
+    };
+    m_restoreDebugRange = [showRange, sliderRanges, defaultRanges] {
+        *sliderRanges = defaultRanges;
+        showRange();
+    };
     auto bindLimit = [&](int i, const QString &key, std::shared_ptr<double> limit) {
         registerDebugSync(key, slider, [=](double raw) {
             if (!std::isfinite(raw) || raw < 0.0 || raw > (i == 0 ? 40.0 : 400.0)) return;
@@ -1499,7 +1526,7 @@ QWidget *MainWindow::createControlCard()
             (*lastSentSetpoints)[i] = std::numeric_limits<double>::quiet_NaN();
             if (*currentModeIndex == i) {
                 if (slider->isSliderDown()) *sliderDragAborted = true;
-                updateRange(false);
+                commitRange();
             }
         });
     };
@@ -1508,6 +1535,8 @@ QWidget *MainWindow::createControlCard()
 
     auto applyMode = [=](int index) {
         setpointFlushTimer->stop();
+        // Tabs have NoFocus, so a direct click can precede editingFinished.
+        rememberRange();
         *currentModeIndex = index;
         pages->setCurrentIndex(index);
 
@@ -1526,8 +1555,7 @@ QWidget *MainWindow::createControlCard()
         }
 
         unitLabel->setText(QString::fromUtf8(modes.at(index).sliderUnit));
-        updateRange(true);
-        syncSliderFromRef();
+        showRange();
     };
 
     for (int i = 0; i < tabButtons.size(); ++i) {
@@ -1569,8 +1597,8 @@ QWidget *MainWindow::createControlCard()
         }
         sendSetpointFromSlider(true);
     });
-    QObject::connect(minimumInput, &QLineEdit::editingFinished, card, [updateRange]() { updateRange(false); });
-    QObject::connect(maximumInput, &QLineEdit::editingFinished, card, [updateRange]() { updateRange(false); });
+    QObject::connect(minimumInput, &QLineEdit::editingFinished, card, commitRange);
+    QObject::connect(maximumInput, &QLineEdit::editingFinished, card, commitRange);
     for (auto *input : refInputs) {
         if (input) {
             QObject::connect(input, &QLineEdit::editingFinished, card, syncSliderFromRef);

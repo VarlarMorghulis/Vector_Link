@@ -271,7 +271,17 @@ void proposals()
     mode=1; check(!apply(),"running");
     mode=0; fault=2; check(!apply(),"fault");
     fault=0; p.value=0.7654; check(!apply(),"precision");
-    p.value=2.1; check(!apply(),"range");
+    p.value=0; check(!apply(),"speed Kp below minimum");
+    p.value=80.001; check(!apply(),"speed Kp above maximum");
+    for (auto id : {0x12a, 0x12b}) {
+        GainProposal gain=p;
+        gain.id=id;
+        const double maxGain=GainProposal::ceiling(id,0,0,0);
+        gain.value=id==0x12a ? 0.001 : 0.0;
+        check(gain.valid(maxGain),"speed PI minimum");
+        gain.value=80;
+        check(maxGain==80 && gain.valid(maxGain),"speed PI maximum");
+    }
     p.value=0.76; actual=0.55f; check(!apply() && !writes,"stale");
     actual=p.before;
     mismatch=true; check(!apply() && writes==1,"mismatch or retry");

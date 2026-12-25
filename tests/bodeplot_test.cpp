@@ -59,6 +59,14 @@ void mouse(QCustomPlot *plot, QEvent::Type type, QPoint position)
     QApplication::sendEvent(plot, &event);
 }
 
+void zoom(QCustomPlot *plot, int delta = 120)
+{
+    const QPoint center = plot->axisRect()->rect().center();
+    QWheelEvent wheel(center, plot->mapToGlobal(center), QPoint(), QPoint(0, delta),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(plot, &wheel);
+}
+
 QCPItemStraightLine *cursor(QCustomPlot *plot)
 {
     for (int i = 0; i < plot->itemCount(); ++i) {
@@ -66,6 +74,16 @@ QCPItemStraightLine *cursor(QCustomPlot *plot)
         if (line && line->pen().color() == QColor("#f2c94c")) {
             return line;
         }
+    }
+    return nullptr;
+}
+
+QCPItemTracer *cursorRing(QCustomPlot *plot)
+{
+    for (int i = 0; i < plot->itemCount(); ++i) {
+        auto *ring = qobject_cast<QCPItemTracer *>(plot->item(i));
+        if (ring && ring->style() == QCPItemTracer::tsCircle)
+            return ring;
     }
     return nullptr;
 }
@@ -88,6 +106,9 @@ int main(int argc, char **argv)
     auto *button = widget.findChild<QToolButton *>(QStringLiteral("bodeCursorButton"));
     auto *frame = widget.findChild<QFrame *>(QStringLiteral("bodePlotFrame"));
     require(button && frame, "Missing cursor button or plot frame");
+    auto *fitButton = widget.findChild<QToolButton *>(QStringLiteral("bodeAutoScaleButton"));
+    require(fitButton && !fitButton->isCheckable() && !fitButton->icon().isNull() &&
+            fitButton->size() == button->size(), "Missing Bode auto-scale action");
     auto *loopToggle = widget.findChild<QAbstractButton *>(QStringLiteral("bodeLoopModeToggle"));
     require(loopToggle != nullptr && !loopToggle->isChecked() && !widget.openLoopMode(),
             "Loop mode toggle must default to Close Loop");
@@ -203,6 +224,10 @@ int main(int argc, char **argv)
         require(!frame->isAncestorOf(button) && buttonRect.bottom() < frame->geometry().top(),
                 "Cursor control must be entirely above the outer plot border");
         require(buttonRect.right() == frame->geometry().right(), "Cursor/frame right edges differ");
+        const QRect fitRect(fitButton->mapTo(&widget, QPoint()), fitButton->size());
+        require(fitRect.top() == buttonRect.top() && fitRect.right() < buttonRect.left() &&
+                fitRect.left() > saveButton->mapTo(&widget, saveButton->rect().topRight()).x(),
+                "Auto-scale must sit between export and cursor");
         for (auto *plot : plots) {
             require(plot->legend->outerRect().bottom() < plot->axisRect()->rect().top(),
                     "Legend overlaps the coordinate area");
@@ -243,6 +268,32 @@ int main(int argc, char **argv)
                 "Frequency coordinates must align vertically");
     }
 
+    AxisPlotWidget voltageWidget;
+    voltageWidget.setAxisInfo("current", "A", "voltage", "V");
+    debugWidget.alignRightMarginWith(&voltageWidget);
+    auto *voltagePlot = voltageWidget.findChild<QCustomPlot *>();
+    auto *voltageAxis = voltagePlot->yAxis2;
+    for (int width : {420, 1200}) {
+        voltageWidget.resize(width, 210);
+        debugWidget.resize(width, 210);
+        voltageWidget.show();
+        QApplication::processEvents();
+        for (double span : {0.1, 0.005, 10.0}) {
+            voltageAxis->setRange(24 - span, 24 + span);
+            voltagePlot->replot();
+            QApplication::processEvents();
+            int widest = 0;
+            for (const auto &tick : voltageAxis->tickVectorLabels())
+                widest = qMax(widest, QFontMetrics(voltageAxis->tickLabelFont()).horizontalAdvance(tick));
+            const int required = widest + voltageAxis->tickLabelPadding() + voltageAxis->labelPadding()
+                                 + QFontMetrics(voltageAxis->labelFont()).height();
+            require(voltagePlot->axisRect()->margins().right() >= required,
+                    "Voltage title clipped by decimal ticks");
+            require(debugPlot->axisRect()->rect().right() == voltagePlot->axisRect()->rect().right(),
+                    "Waveform plots lost alignment after voltage rescaling");
+        }
+    }
+
     magnitude->xAxis->setRange(2, 200);
     require(phase->xAxis->range() == magnitude->xAxis->range(), "Magnitude range did not propagate");
     phase->xAxis->setRange(5, 500);
@@ -251,9 +302,7 @@ int main(int argc, char **argv)
     for (auto *plot : plots) {
         const QPoint center = plot->axisRect()->rect().center();
         const QCPRange before = plot->xAxis->range();
-        QWheelEvent wheel(center, plot->mapToGlobal(center), QPoint(), QPoint(0, 120),
-                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-        QApplication::sendEvent(plot, &wheel);
+        zoom(plot);
         require(!(before == plot->xAxis->range()), "Wheel zoom did not change the frequency range");
         require(phase->xAxis->range() == magnitude->xAxis->range(), "Wheel zoom ranges differ");
         const QCPRange beforePan = plot->xAxis->range();
@@ -264,8 +313,16 @@ int main(int argc, char **argv)
         require(phase->xAxis->range() == magnitude->xAxis->range(), "Pan ranges differ");
     }
 
+    fitButton->click();
+    require(magnitude->xAxis->range() == QCPRange(1, 1000) && phase->xAxis->range() == QCPRange(1, 1000) &&
+            magnitude->yAxis->range() == QCPRange(-30, 10) && phase->yAxis->range() == QCPRange(-180, 90),
+            "Auto-scale did not restore empty plots after zoom and pan");
     button->click();
     require(cursor(magnitude) && cursor(phase), "Enabled cursor must be yellow");
+    auto *gainRing = cursorRing(magnitude);
+    auto *phaseRing = cursorRing(phase);
+    require(gainRing && phaseRing && !gainRing->visible() && !phaseRing->visible(),
+            "Empty plots must not show cursor rings");
     for (auto *plot : plots) {
         require(cursor(plot)->visible(), "Empty plot cursor must be visible");
         const QRect rect = plot->axisRect()->rect();
@@ -290,8 +347,30 @@ int main(int argc, char **argv)
     widget.addPoint(1000, -20, -100, 0);
     widget.finishSweep();
     require(widget.saturatedPointCount() == 1, "Expected 1 saturated point");
+    const auto checkFit = [&] {
+        const auto gainRange = magnitude->yAxis->range();
+        const auto phaseRange = phase->yAxis->range();
+        const auto frequency = cursor(magnitude)->point1->key();
+        const bool open = widget.openLoopMode();
+        zoom(magnitude);
+        zoom(phase);
+        require(magnitude->yAxis->range() != gainRange && phase->yAxis->range() != phaseRange,
+                "Expected zoom on both vertical axes");
+        fitButton->click();
+        require(magnitude->xAxis->range() == QCPRange(1, 1000) && phase->xAxis->range() == QCPRange(1, 1000) &&
+                magnitude->yAxis->range() == gainRange && phase->yAxis->range() == phaseRange,
+                "Auto-scale must restore the original sweep view");
+        require(widget.openLoopMode() == open && widget.frequencies().size() == 4 &&
+                button->isChecked() && close(cursor(magnitude)->point1->key(), frequency),
+                "Auto-scale changed loop mode, sweep data or cursor");
+        require(gainRing->visible() && phaseRing->visible() &&
+                close(gainRing->position->key(), frequency) && close(phaseRing->position->key(), frequency),
+                "Auto-scale lost the cursor rings");
+    };
+    checkFit();
     loopToggle->click();
     require(widget.openLoopMode() && loopToggle->isChecked(), "Loop toggle failed to switch to Open Loop");
+    checkFit();
     render(widget, plots);
     loopToggle->click();
     require(!widget.openLoopMode() && !loopToggle->isChecked(), "Loop toggle failed to switch back to Close Loop");
@@ -304,7 +383,11 @@ int main(int argc, char **argv)
     widget.setPlan(10, 100);
     widget.beginSweep();
     widget.addPoint(10, -1, -10);
+    zoom(phase, -120);
+    fitButton->click();
     widget.addPoint(100, -3, -50);
+    require(phase->xAxis->range() == QCPRange(10, 100) && phase->yAxis->range().contains(-50),
+            "Auto-scale must resume following incoming sweep data");
     const int cursorX = qRound(magnitude->xAxis->coordToPixel(std::sqrt(1000.0)));
     const QPoint midpoint(cursorX, magnitude->axisRect()->rect().center().y());
     mouse(magnitude, QEvent::MouseButtonPress, midpoint);
@@ -321,7 +404,29 @@ int main(int argc, char **argv)
         }
         require(correctReadout, "Cursor must interpolate both values at the same actual frequency");
     }
+    const auto checkRings = [&] {
+        const double frequency = cursor(phase)->point1->key();
+        const double fraction = std::log10(frequency / 10.0);
+        require(gainRing->visible() && phaseRing->visible() &&
+                close(gainRing->position->key(), frequency) && close(phaseRing->position->key(), frequency) &&
+                close(gainRing->position->value(), -1 - 2 * fraction) &&
+                close(phaseRing->position->value(), -10 - 40 * fraction),
+                "Cursor rings must follow both curves at the shared log frequency");
+    };
+    checkRings();
+    const QPoint start = phase->axisRect()->rect().center();
+    const QPoint end = start + QPoint(phase->axisRect()->width() / 4, 0);
+    mouse(phase, QEvent::MouseButtonPress, start);
+    mouse(phase, QEvent::MouseMove, end);
+    require(gainRing->position->key() > 50, "Dragging the phase cursor did not move the gain ring");
+    checkRings();
+    mouse(phase, QEvent::MouseButtonRelease, end);
+    button->click();
+    require(!gainRing->visible() && !phaseRing->visible(), "Disabled cursor left visible rings");
+    button->click();
+    checkRings();
     widget.clearData();
+    require(!gainRing->visible() && !phaseRing->visible(), "Cleared data left visible rings");
     require(cursor(magnitude)->visible() && cursor(phase)->visible(), "Clear hid the enabled cursor");
     std::puts("Bode layout, shared frequency ranges, wheel/pan and cursor checks passed.");
     return 0;

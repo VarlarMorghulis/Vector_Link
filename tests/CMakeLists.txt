@@ -9,6 +9,8 @@ foreach(name IN ITEMS bodeplot setpoint_safety hidpi_icon demo)
     target_link_libraries(${name}_test PRIVATE VectorLinkUI)
     set_target_properties(${name}_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 endforeach()
+find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+target_link_libraries(hidpi_icon_test PRIVATE Qt6::Test)
 target_sources(hidpi_icon_test PRIVATE ai_integration_test.cpp)
 add_dependencies(hidpi_icon_test Vector_Link)
 

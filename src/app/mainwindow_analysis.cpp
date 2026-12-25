@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include "numericinput.h"
 #include "styledmessagedialog.h"
 #include "uiiconutils.h"
 #include "vectorlinkprotocol.h"
@@ -277,6 +278,7 @@ QWidget *makeAnalysisRow(QWidget *parent, const AnalysisRowSpec &spec, QLineEdit
     unitLabel->setObjectName("debugParamUnit");
     unitLabel->setVisible(!spec.unit.isEmpty());
     frameLayout->addWidget(unitLabel, 0, Qt::AlignVCenter);
+    NumericInput::bindClickFocus(input, unitLabel);
     frameLayout->addStretch(1);
 
     layout->addWidget(frame, 1, Qt::AlignVCenter);

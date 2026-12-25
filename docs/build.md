@@ -25,7 +25,7 @@ cmake --build --preset release
 
 ## 运行回归测试
 
-安装 Python 3.10 或更新版本，参数脚本只使用标准库。测试预设在 `build/regression` 生成 Release 应用和测试程序，使用内存模拟设备，无需串口。
+确保当前 Qt Kit 包含 Qt Test，并安装 Python 3.10 或更新版本。参数脚本只使用 Python 标准库。测试预设在 `build/regression` 生成 Release 应用和测试程序，使用内存模拟设备，无需串口。
 
 ```powershell
 cmake --preset tests

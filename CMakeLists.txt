@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Vector_Link VERSION 2026.12.7 LANGUAGES CXX RC)
+project(Vector_Link VERSION 2026.12.8 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -88,6 +88,7 @@ add_library(VectorLinkUI OBJECT
     src/ui/channelwidgets.h
     src/ui/firmwareprogressbar.cpp
     src/ui/firmwareprogressbar.h
+    src/ui/numericinput.h
     src/ui/onboardingoverlay.cpp
     src/ui/onboardingoverlay.h
     src/ui/pilltooltip.cpp

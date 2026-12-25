@@ -11,6 +11,7 @@ class QCPAxisTickerLog;
 class QCPGraph;
 class QCPItemStraightLine;
 class QCPItemText;
+class QCPItemTracer;
 class QCustomPlot;
 class QLabel;
 class QToolButton;
@@ -78,6 +79,8 @@ private:
     QCPItemText *m_pmCaption = nullptr;
     QCPItemStraightLine *m_cursorMagnitudeLine = nullptr;
     QCPItemStraightLine *m_cursorPhaseLine = nullptr;
+    QCPItemTracer *m_cursorMagnitudeRing = nullptr;
+    QCPItemTracer *m_cursorPhaseRing = nullptr;
     QCPItemText *m_cursorMagnitudeText = nullptr;
     QCPItemText *m_cursorPhaseText = nullptr;
     QSharedPointer<QCPAxisTickerLog> m_xTicker;

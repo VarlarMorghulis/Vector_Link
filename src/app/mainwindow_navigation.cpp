@@ -3,8 +3,6 @@
 #include "uiiconutils.h"
 
 #include <QApplication>
-#include <QCoreApplication>
-#include <QEventLoop>
 #include <QFrame>
 #include <QFontMetrics>
 #include <QLayout>
@@ -64,14 +62,8 @@ QWidget *MainWindow::createRail()
         m_modeButtons.append(button);
         layout->addWidget(button);
 
-        connect(button, &QPushButton::clicked, this, [this, button, i]() {
-            for (auto *modeButton : m_modeButtons) {
-                modeButton->setProperty("active", modeButton == button);
-                modeButton->style()->unpolish(modeButton);
-                modeButton->style()->polish(modeButton);
-            }
-            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
-            setMode(i);
+        connect(button, &QPushButton::clicked, this, [this, i]() {
+            selectNavigationMode(i);
         });
     }
 
@@ -819,6 +811,9 @@ void MainWindow::styleApp()
         QComboBox#paramEditCombo:hover:enabled, QComboBox#portCombo:hover:enabled {
             border-color: #bcbec2;
         }
+        QComboBox#portCombo {
+            padding-right: 4px;
+        }
         QComboBox#paramEditCombo {
             background: #ffffff;
             padding: 1px 24px 1px 6px;
@@ -1099,7 +1094,6 @@ void MainWindow::selectNavigationMode(int index)
 void MainWindow::setMode(int index)
 {
     m_currentModeIndex = index;
-    const bool firmwareMode = (index == 0);
     const bool debugMode = (index == 2);
     const bool parameterMode = (index == 1);
     const bool analysisMode = (index == 3);
@@ -1112,25 +1106,19 @@ void MainWindow::setMode(int index)
     if (analysisMode) {
         ensureAnalysisPanelCreated();
     }
-    if (m_leftPanel) {
-        m_leftPanel->setVisible(debugMode);
-    }
-    if (m_plotPanel) {
-        m_plotPanel->setVisible(debugMode);
-    }
-    if (m_firmwarePanel) {
-        m_firmwarePanel->setVisible(firmwareMode);
-    }
-    if (m_parameterPanel) {
-        m_parameterPanel->setVisible(parameterMode);
-    }
-    if (m_analysisPanel) {
-        m_analysisPanel->setVisible(analysisMode);
-    }
-    if (m_settingsPanel) {
-        m_settingsPanel->setVisible(index == 4);
+    // Hide the outgoing page before laying out the incoming plots. A visible
+    // QCustomPlot renders synchronously on every intermediate resize.
+    QWidget *const pages[] = {m_firmwarePanel, m_parameterPanel, m_leftPanel, m_analysisPanel, m_settingsPanel};
+    if (!debugMode)
+        m_plotPanel->hide();
+    for (auto *panel : pages) {
+        if (panel != pages[index])
+            panel->hide();
     }
     updateAiDock();
+    pages[index]->show();
+    if (debugMode)
+        m_plotPanel->show();
     positionParameterActionPanel();
 }
 

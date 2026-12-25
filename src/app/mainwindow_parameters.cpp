@@ -1,6 +1,7 @@
 #include "binarychoicebutton.h"
 #include "mainwindow.h"
 #include "channelwidgets.h"
+#include "numericinput.h"
 #include "styledmessagedialog.h"
 #include "uiiconutils.h"
 
@@ -885,6 +886,7 @@ QWidget *MainWindow::createParameterPanel()
         unitLabel->setObjectName("paramInputUnit");
         unitLabel->setVisible(!spec.unit.isEmpty());
         inputLayout->addWidget(unitLabel, 0, Qt::AlignVCenter);
+        NumericInput::bindClickFocus(input, unitLabel);
         inputLayout->addStretch(1);
 
         auto *buttonColumn = new QWidget(inputFrame);

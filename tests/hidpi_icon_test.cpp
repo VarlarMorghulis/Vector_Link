@@ -3,9 +3,14 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QComboBox>
+#include <QFontDatabase>
 #include <QImage>
 #include <QPixmap>
 #include <QPushButton>
+#include <QStyleOptionComboBox>
+#include <QTest>
+#include <QWindow>
 #include <QtGlobal>
 
 #include <cmath>
@@ -109,6 +114,57 @@ void checkButtonIconNotClipped(QPushButton *button, qreal dpr, const char *label
 
 class HiDpiIconTest
 {
+    static void checkSingleClicks(MainWindow &window)
+    {
+        auto click = [&window](QWidget *widget, QPoint point) {
+            QTest::mouseClick(window.windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                              widget->mapTo(&window, point));
+            QApplication::processEvents();
+        };
+        for (int index : {1, 2, 3}) {
+            auto *button = window.m_modeButtons.at(index);
+            click(button, button->rect().center());
+            QWidget *panel = index == 1 ? window.m_parameterPanel
+                             : index == 2 ? window.m_leftPanel : window.m_analysisPanel;
+            require(window.m_currentModeIndex == index && panel->isVisible(), "Single rail click");
+            bool checked = false;
+            for (auto *edit : panel->findChildren<QLineEdit *>()) {
+                if (!edit->isVisible() || edit->isReadOnly() || !edit->isEnabled())
+                    continue;
+                auto *frame = edit->parentWidget();
+                auto *unit = frame->findChild<QLabel *>(index == 1 ? "paramInputUnit" : "debugParamUnit");
+                const QPoint blank(frame->width() * 2 / 3, frame->height() / 2);
+                if (!unit || !unit->isVisible() || frame->childAt(blank))
+                    continue;
+                require(edit->focusPolicy() == Qt::StrongFocus, "Keep keyboard navigation in numeric fields");
+                edit->clearFocus();
+                click(frame, blank);
+                require(edit->hasFocus(), "Single click in numeric field padding");
+                edit->clearFocus();
+                click(unit, unit->rect().center());
+                require(edit->hasFocus(), "Single click on numeric field unit");
+                checked = true;
+                break;
+            }
+            require(checked, "Missing numeric field with visible unit");
+        }
+        auto *result = window.m_analysisResults[0].fc;
+        require(result && result->isReadOnly() && !result->parentWidget()->focusProxy(),
+                "Read-only results must not redirect clicks");
+        bool checkedDisabled = false;
+        for (const auto &binding : window.m_analysisParams) {
+            auto *edit = binding.input;
+            if (!edit || !edit->isVisible() || edit->isEnabled())
+                continue;
+            auto *frame = edit->parentWidget();
+            click(frame, frame->rect().center());
+            require(!edit->hasFocus() && edit->isReadOnly(), "Inactive sweep axis must stay disabled");
+            checkedDisabled = true;
+            break;
+        }
+        require(checkedDisabled, "Missing inactive sweep axis");
+    }
+
 public:
     static void run()
     {
@@ -120,10 +176,24 @@ public:
         window.show();
         QApplication::processEvents();
 
+        auto *port = window.m_portCombo;
+        QStyleOptionComboBox option;
+        option.initFrom(port);
+        option.rect.setWidth(port->minimumWidth());
+        option.currentText = QStringLiteral("No device detected");
+        const QRect textRect = port->style()->subControlRect(
+            QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, port);
+        require(textRect.width() >= port->fontMetrics().horizontalAdvance(option.currentText) + 4,
+                "Disconnected port label clipped at minimum width");
+
         require(window.m_modeButtons.size() >= 5 && window.m_modeButtons.at(4) != nullptr,
                 "Settings mode button missing");
+        checkSingleClicks(window);
+        int modeSeenByTimer = -1;
+        QTimer::singleShot(0, &window, [&] { modeSeenByTimer = window.m_currentModeIndex; });
         window.m_modeButtons.at(4)->click();
         QApplication::processEvents();
+        require(modeSeenByTimer == 4, "Queued work must run after switching the page");
 
         const qreal dpr = window.devicePixelRatioF();
 
@@ -248,6 +318,14 @@ int main(int argc, char *argv[])
         runAiIntegrationTest();
         return 0;
     }
+#ifdef Q_OS_WIN
+    // Qt's offscreen plugin does not discover the Windows system fonts.
+    if (app.platformName() == QStringLiteral("offscreen")) {
+        const QString fonts = qEnvironmentVariable("WINDIR") + QStringLiteral("/Fonts/");
+        QFontDatabase::addApplicationFont(fonts + QStringLiteral("msyh.ttc"));
+        QFontDatabase::addApplicationFont(fonts + QStringLiteral("segoeui.ttf"));
+    }
+#endif
     HiDpiIconTest::run();
     return 0;
 }

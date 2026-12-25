@@ -77,14 +77,20 @@ public:
 
         QPushButton *currentTab = nullptr;
         QPushButton *speedTab = nullptr;
+        QPushButton *positionTab = nullptr;
+        QPushButton *identificationTab = nullptr;
         for (auto *btn : window.findChildren<QPushButton *>(QStringLiteral("debugModeTab"))) {
             if (btn->text() == QStringLiteral("Current Mode")) {
                 currentTab = btn;
             } else if (btn->text() == QStringLiteral("Speed Mode")) {
                 speedTab = btn;
+            } else if (btn->text() == QStringLiteral("Position Mode")) {
+                positionTab = btn;
+            } else if (btn->text() == QStringLiteral("Motor Identification")) {
+                identificationTab = btn;
             }
         }
-        require(currentTab != nullptr && speedTab != nullptr, "Debug mode tabs not found");
+        require(currentTab && speedTab && positionTab && identificationTab, "Debug mode tabs not found");
 
         // Ref entry and slider endpoints follow the same two device settings.
         auto setRange = [&](double lo, double hi) {
@@ -120,6 +126,52 @@ public:
         require(slider->isEnabled(), "Restoring the limit must re-enable the slider");
         checkRange(-10, 10);
         setRef(QStringLiteral("current output limit"), 5);
+        currentTab->click();
+        checkRange(-0.75, 0.75);
+
+        // The shared editors keep independent ranges, even without pressing Enter.
+        setRange(-1.25, 2);
+        speedTab->click();
+        setRange(-4, 8);
+        maximumInput->setFocus();
+        maximumInput->selectAll();
+        maximumInput->insert(QStringLiteral("7.25"));
+        positionTab->click();
+        checkRange(-50, 50);
+        setRange(-12.5, 21);
+        identificationTab->click();
+        require(!slider->isVisible(), "Identification mode must hide the slider");
+        speedTab->click();
+        checkRange(-4, 7.25);
+        speedTab->click();
+        checkRange(-4, 7.25);
+        setRange(8, 7.25);
+        checkRange(-4, 7.25);
+        minimumInput->setText(QStringLiteral("-"));
+        currentTab->click();
+        checkRange(-1.25, 2);
+        require(closeVal(readRef(QStringLiteral("current ref")), -0.75),
+                "Restoring a range must not change the setpoint");
+        setRef(QStringLiteral("speed output limit"), 6);
+        positionTab->click();
+        checkRange(-12.5, 21);
+        speedTab->click();
+        checkRange(-4, 6);
+        setRange(1, 4);
+        positionTab->click();
+        speedTab->click();
+        checkRange(1, 4);
+        positionTab->click();
+        window.resetCurrentSpeedSetpoints(false);
+        speedTab->click();
+        checkRange(0, 4);
+        setRef(QStringLiteral("speed output limit"), 10);
+        identificationTab->click();
+        window.restoreDefaultParameters();
+        speedTab->click();
+        checkRange(-10, 10);
+        positionTab->click();
+        checkRange(-50, 50);
         currentTab->click();
         checkRange(-3, 3);
 

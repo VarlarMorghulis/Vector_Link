@@ -52,6 +52,7 @@ public:
     static constexpr int PlotAreaRightMargin = WaveformUi::PlotRightMargin;
 
     explicit AxisPlotWidget(QWidget *parent = nullptr);
+    void alignRightMarginWith(AxisPlotWidget *source);
 
     void setAxisInfo(const QString &title,
                      const QString &unit,

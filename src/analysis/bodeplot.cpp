@@ -153,6 +153,17 @@ QCPItemStraightLine *makeLine(QCustomPlot *plot, const QPen &pen)
     return line;
 }
 
+QCPItemTracer *makeCursorRing(QCustomPlot *plot, const QColor &color)
+{
+    auto *ring = new QCPItemTracer(plot);
+    ring->setStyle(QCPItemTracer::tsCircle);
+    ring->setSize(8);
+    ring->setPen(QPen(color, 1.8));
+    ring->setBrush(Qt::white);
+    ring->setSelectable(false);
+    return ring;
+}
+
 QCPItemText *makeText(QCustomPlot *plot, const QColor &color)
 {
     auto *text = new QCPItemText(plot);
@@ -199,6 +210,23 @@ BodePlotWidget::BodePlotWidget(QWidget *parent)
     connect(m_exportButton, &QToolButton::clicked, this, &BodePlotWidget::exportRequested);
     toolbarLayout->addWidget(m_exportButton);
     toolbarLayout->addStretch();
+    auto *fitButton = WaveformUi::makeButton(toolbar, QStringLiteral(":/wave_auto_scale.png"),
+                                            QStringLiteral("自动适配伯德图"));
+    fitButton->setObjectName(QStringLiteral("bodeAutoScaleButton"));
+    fitButton->setAccessibleName(fitButton->toolTip());
+    toolbarLayout->addWidget(fitButton);
+    toolbarLayout->addSpacing(4);
+    connect(fitButton, &QToolButton::clicked, this, [this] {
+        m_userAdjustedRanges = false;
+        updateRanges();
+        updateMarker();
+        const auto range = m_magnitudePlot->xAxis->range();
+        if (m_cursorVisible && !range.contains(m_cursorFrequencyHz))
+            m_cursorFrequencyHz = std::sqrt(range.lower * range.upper);
+        updateCursorItems();
+        m_magnitudePlot->replot(QCustomPlot::rpQueuedReplot);
+        m_phasePlot->replot(QCustomPlot::rpQueuedReplot);
+    });
     root->addWidget(toolbar);
 
     // The border belongs only to the plots; the cursor toolbar is its sibling.
@@ -294,8 +322,12 @@ BodePlotWidget::BodePlotWidget(QWidget *parent)
 
     m_cursorMagnitudeLine = makeLine(m_magnitudePlot, QPen(QColor("#111827"), 1.0, Qt::DashLine));
     m_cursorPhaseLine = makeLine(m_phasePlot, QPen(QColor("#111827"), 1.0, Qt::DashLine));
+    m_cursorMagnitudeRing = makeCursorRing(m_magnitudePlot, MagnitudeColor);
+    m_cursorPhaseRing = makeCursorRing(m_phasePlot, PhaseColor);
     m_cursorMagnitudeText = makeText(m_magnitudePlot, QColor("#111827"));
     m_cursorPhaseText = makeText(m_phasePlot, QColor("#111827"));
+    for (auto *text : {m_cursorMagnitudeText, m_cursorPhaseText})
+        text->setPadding(QMargins(6, 0, 6, 0));
 
     m_cursorButton = WaveformUi::makeButton(toolbar, QStringLiteral(":/cursor.png"),
                                             QStringLiteral("切换游标"), true);
@@ -325,10 +357,7 @@ BodePlotWidget::BodePlotWidget(QWidget *parent)
         m_phasePlot->replot(QCustomPlot::rpQueuedReplot);
     });
 
-    m_magnitudePlot->xAxis->setRange(1.0, 1000.0);
-    m_phasePlot->xAxis->setRange(1.0, 1000.0);
-    m_magnitudePlot->yAxis->setRange(-30.0, 10.0);
-    m_phasePlot->yAxis->setRange(-180.0, 90.0);
+    updateRanges();
     // Share ranges, not just tickers: a ticker only controls tick formatting.
     for (QCustomPlot *source : {m_magnitudePlot, m_phasePlot}) {
         QCustomPlot *target = source == m_magnitudePlot ? m_phasePlot : m_magnitudePlot;
@@ -554,6 +583,8 @@ void BodePlotWidget::updateYRanges()
     const QVector<double> &activeGains = m_openLoopMode ? m_openGainsDb : m_gainsDb;
     const QVector<double> &activePhases = m_openLoopMode ? m_openPhasesDeg : m_phasesDeg;
     if (activeGains.isEmpty() || activePhases.isEmpty()) {
+        m_magnitudePlot->yAxis->setRange(-30.0, 10.0);
+        m_phasePlot->yAxis->setRange(-180.0, 90.0);
         return;
     }
 
@@ -662,6 +693,8 @@ void BodePlotWidget::updateCursorItems()
                               frequency >= m_frequencies.first() && frequency <= m_frequencies.last();
     m_cursorMagnitudeLine->setVisible(lineVisible);
     m_cursorPhaseLine->setVisible(lineVisible);
+    m_cursorMagnitudeRing->setVisible(valueVisible);
+    m_cursorPhaseRing->setVisible(valueVisible);
     m_cursorMagnitudeText->setVisible(valueVisible);
     m_cursorPhaseText->setVisible(valueVisible);
     if (!lineVisible) {
@@ -690,10 +723,18 @@ void BodePlotWidget::updateCursorItems()
         const double fraction = span > 0.0 ? std::log(frequency / left->key) / span : 0.0;
         return left->value + fraction * (right->value - left->value);
     };
+    const double magnitude = valueAtCursor(m_magnitudeGraph);
+    const double phase = valueAtCursor(m_phaseGraph);
+    m_cursorMagnitudeRing->position->setCoords(frequency, magnitude);
+    m_cursorPhaseRing->position->setCoords(frequency, phase);
+    const auto range = m_magnitudePlot->xAxis->range();
+    const auto side = frequency * frequency > range.lower * range.upper ? Qt::AlignRight : Qt::AlignLeft;
+    m_cursorMagnitudeText->setPositionAlignment(side | Qt::AlignTop);
+    m_cursorPhaseText->setPositionAlignment(side | Qt::AlignTop);
     m_cursorMagnitudeText->position->setCoords(frequency, m_magnitudePlot->yAxis->range().upper);
     m_cursorPhaseText->position->setCoords(frequency, m_phasePlot->yAxis->range().upper);
-    m_cursorMagnitudeText->setText(QStringLiteral("%1 Hz  %2 dB").arg(frequency, 0, 'g', 5).arg(valueAtCursor(m_magnitudeGraph), 0, 'f', 2));
-    m_cursorPhaseText->setText(QStringLiteral("%1 Hz  %2 degree").arg(frequency, 0, 'g', 5).arg(valueAtCursor(m_phaseGraph), 0, 'f', 1));
+    m_cursorMagnitudeText->setText(QStringLiteral("%1 Hz  %2 dB").arg(frequency, 0, 'g', 5).arg(magnitude, 0, 'f', 2));
+    m_cursorPhaseText->setText(QStringLiteral("%1 Hz  %2 degree").arg(frequency, 0, 'g', 5).arg(phase, 0, 'f', 1));
 }
 
 void BodePlotWidget::updateCursorFromPlot(QCustomPlot *plot, const QPoint &position)
