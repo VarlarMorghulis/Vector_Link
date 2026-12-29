@@ -22,7 +22,7 @@
     "unit": "mΩ",
     "format": "浮点数（显示1位）",
     "decimals": 1,
-    "range": "/",
+    "range": "≥0",
     "minimum": "",
     "maximum": "",
     "editable": true
@@ -36,7 +36,7 @@
     "unit": "μH",
     "format": "浮点数（显示1位）",
     "decimals": 1,
-    "range": "/",
+    "range": "≥0",
     "minimum": "",
     "maximum": "",
     "editable": true
@@ -50,7 +50,7 @@
     "unit": "μH",
     "format": "浮点数（显示1位）",
     "decimals": 1,
-    "range": "/",
+    "range": "≥0",
     "minimum": "",
     "maximum": "",
     "editable": true
@@ -64,7 +64,7 @@
     "unit": "mWb",
     "format": "浮点数（显示2位）",
     "decimals": 2,
-    "range": "/",
+    "range": "≥0",
     "minimum": "",
     "maximum": "",
     "editable": true
@@ -134,9 +134,9 @@
     "unit": "/",
     "format": "整数",
     "decimals": 0,
-    "range": "/",
-    "minimum": "",
-    "maximum": "",
+    "range": "-32768~32768",
+    "minimum": "-32768",
+    "maximum": "32768",
     "editable": true
   },
   {
@@ -204,9 +204,9 @@
     "unit": "/",
     "format": "整数",
     "decimals": 0,
-    "range": "/",
-    "minimum": "",
-    "maximum": "",
+    "range": "-32768~32768",
+    "minimum": "-32768",
+    "maximum": "32768",
     "editable": true
   },
   {
@@ -258,11 +258,11 @@
     "section": "Sensorless",
     "default": "0.5",
     "unit": "s",
-    "format": "浮点数（显示1位）",
-    "decimals": 1,
-    "range": "/",
-    "minimum": "",
-    "maximum": "",
+    "format": "浮点数（显示2位）",
+    "decimals": 2,
+    "range": "0.01-10",
+    "minimum": "0.01",
+    "maximum": "10",
     "editable": true
   },
   {
@@ -490,6 +490,20 @@
     "editable": true
   },
   {
+    "id": 341,
+    "name": "Anticogging Enable",
+    "field": "MotorControl.isUseAnticogging",
+    "section": "Advanced",
+    "default": "disable",
+    "unit": "/",
+    "format": "二元互斥",
+    "decimals": 0,
+    "range": "enable；disable",
+    "minimum": "",
+    "maximum": "",
+    "editable": true
+  },
+  {
     "id": 290,
     "name": "MTPA/Field Weakening Enable",
     "field": "MotorControl.isUseMTPA_FW",
@@ -624,9 +638,9 @@
     "unit": "Hz",
     "format": "整数",
     "decimals": 0,
-    "range": "10-1000",
+    "range": "10-1500",
     "minimum": "10",
-    "maximum": "1000",
+    "maximum": "1500",
     "editable": true
   },
   {
@@ -796,6 +810,20 @@
     "minimum": "0",
     "maximum": "200",
     "editable": true
+  },
+  {
+    "id": 342,
+    "name": "Map Valid",
+    "field": "AntiCogging.valid",
+    "section": "Anticogging Calibration",
+    "default": "invalid",
+    "unit": "/",
+    "format": "枚举",
+    "decimals": 0,
+    "range": "invalid；valid",
+    "minimum": "",
+    "maximum": "",
+    "editable": false
   },
   {
     "id": 32829,
@@ -988,7 +1016,7 @@
     "unit": "Turns/s",
     "format": "浮点数（显示1位）",
     "decimals": 1,
-    "range": "/",
+    "range": "-Max Speed ~ Max Speed",
     "minimum": "",
     "maximum": "",
     "editable": true
@@ -1002,7 +1030,7 @@
     "unit": "Turns/s",
     "format": "浮点数（显示1位）",
     "decimals": 1,
-    "range": "/",
+    "range": "0 ~ Max Speed",
     "minimum": "",
     "maximum": "",
     "editable": true

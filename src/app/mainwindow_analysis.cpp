@@ -166,6 +166,12 @@ struct AnalysisRowSpec
     double maximum;
     QString comment;
     QString allowedValues;
+    std::function<double()> speedLimit = {};
+    double lower() const { return speedLimit && paramId == 0x0146 ? -speedLimit() : minimum; }
+    double upper() const { return speedLimit ? speedLimit() : maximum; }
+    bool accepts(double value) const {
+        return std::isfinite(value) && (!hasRange || (value >= lower() && value <= upper()));
+    }
 };
 
 // Mirrors the debug page's auto-sizing so the value stays left aligned inside the
@@ -207,7 +213,7 @@ QPushButton *makeAnalysisIconButton(QWidget *parent,
 
 // One parameter row: name, left aligned value with its unit, then the "comment"
 // button that opens the same detail dialog the debug page uses.
-QWidget *makeAnalysisRow(QWidget *parent, const AnalysisRowSpec &spec, QLineEdit **inputOut)
+QWidget *makeAnalysisRow(QWidget *parent, const AnalysisRowSpec &spec, NumericInput::Editor **inputOut)
 {
     auto *row = new QWidget(parent);
     row->setObjectName("debugParamRow");
@@ -234,7 +240,7 @@ QWidget *makeAnalysisRow(QWidget *parent, const AnalysisRowSpec &spec, QLineEdit
     frameLayout->setContentsMargins(6, 0, 6, 0);
     frameLayout->setSpacing(4);
 
-    auto *input = new QLineEdit(spec.value, frame);
+    auto *input = new NumericInput::Editor(spec.value, frame);
     input->setObjectName("debugParamInput");
     input->setFrame(false);
     input->setFixedHeight(22);
@@ -260,16 +266,17 @@ QWidget *makeAnalysisRow(QWidget *parent, const AnalysisRowSpec &spec, QLineEdit
             }
             bool ok = false;
             const double value = input->text().trimmed().toDouble(&ok);
-            if (!ok || !spec.hasRange || (value >= spec.minimum && value <= spec.maximum)) {
+            if (ok && input->hasAcceptableInput() && spec.accepts(value)) {
+                input->acceptText(input->text());
                 return;
             }
+            input->restore();
             StyledMessageDialog::warning(input,
                                          QStringLiteral("参数超出范围"),
-                                         QStringLiteral("%1\n允许范围：%2 - %3\n请输入范围内的数值。")
+                                         QStringLiteral("%1\n允许范围：%2 - %3\n已恢复上一次有效值。")
                                              .arg(spec.label)
-                                             .arg(QString::number(spec.minimum, 'f', spec.decimals))
-                                             .arg(QString::number(spec.maximum, 'f', spec.decimals)));
-            input->setFocus();
+                                             .arg(QString::number(spec.lower(), 'f', spec.decimals))
+                                             .arg(QString::number(spec.upper(), 'f', spec.decimals)));
         });
     }
     frameLayout->addWidget(input, 0, Qt::AlignVCenter);
@@ -360,6 +367,10 @@ QWidget *MainWindow::createAnalysisPanel()
     m_analysisPages->setObjectName("debugModePages");
     cardLayout->addWidget(m_analysisPages, 1);
 
+    const auto maxSpeed = [this] {
+        double limit;
+        return readParameterUiValueByKey(QStringLiteral("max speed"), &limit) ? limit : 200.0;
+    };
     const QList<QList<AnalysisRowSpec>> pages = {
         // Current Test
         {
@@ -419,13 +430,13 @@ QWidget *MainWindow::createAnalysisPanel()
         // Speed Test
         {
             {AnalysisRowRole::EditableParam, 0x0146, QStringLiteral("Speed Ref dc"), QStringLiteral("0"), QStringLiteral("Turns/s"),
-             false, 1, true, false, 0.0, 0.0,
+             false, 1, true, true, 0.0, 0.0,
              QStringLiteral("速度环直流分量设定值（建议大于交流幅值以避免过零静摩擦非线性）"),
-             QString()},
+             QStringLiteral("-Max Speed ~ Max Speed"), maxSpeed},
             {AnalysisRowRole::EditableParam, 0x0147, QStringLiteral("Speed Ref sin"), QStringLiteral("0"), QStringLiteral("Turns/s"),
-             false, 1, true, false, 0.0, 0.0,
+             false, 1, true, true, 0.0, 0.0,
              QStringLiteral("速度环交流小信号设定值"),
-             QString()},
+             QStringLiteral("0 ~ Max Speed"), maxSpeed},
             {AnalysisRowRole::EditableParam, 0x014D, QStringLiteral("Speed Start Freq"), QStringLiteral("0.5"), QStringLiteral("Hz"),
              false, 1, true, true, 0.1, 1000.0,
              QStringLiteral("速度环扫频起始频率"),
@@ -571,7 +582,7 @@ QWidget *MainWindow::createAnalysisPanel()
                 continue;
             }
 
-            QLineEdit *input = nullptr;
+            NumericInput::Editor *input = nullptr;
             pageLayout->addWidget(makeAnalysisRow(page, spec, &input));
             auto &results = m_analysisResults[pageIndex];
             if (spec.role == AnalysisRowRole::ReadOnlyFc) {
@@ -599,14 +610,13 @@ QWidget *MainWindow::createAnalysisPanel()
             registerParameterUiBinding(key, input,
                 [input, spec](double value) {
                     const QSignalBlocker blocker(input);
-                    input->setText(QString::number(value, 'f', spec.decimals));
+                    input->acceptText(QString::number(value, 'f', spec.decimals));
                     resizeAnalysisInputToText(input);
                 },
                 [input, spec](double *value) {
                     bool ok = false;
                     const double parsed = input->text().toDouble(&ok);
-                    if (!ok || !std::isfinite(parsed)
-                        || (spec.hasRange && (parsed < spec.minimum || parsed > spec.maximum))) return false;
+                    if (!ok || !input->hasAcceptableInput() || !spec.accepts(parsed)) return false;
                     *value = parsed;
                     return true;
                 });
@@ -764,12 +774,6 @@ void MainWindow::startSweep(bool confirmedByOperator)
         m_sweepStartError = reason;
         resetSweepUi(false, reason);
     };
-    auto fieldName = [](quint16 id) {
-        for (const auto &d : VectorLinkParameters::all())
-            if (id == d.id)
-                return QString::fromUtf8(d.name);
-        return QStringLiteral("扫频参数");
-    };
     const auto connection = m_device.generation();
     const auto epoch = m_device.statusEpoch();
 
@@ -778,10 +782,9 @@ void MainWindow::startSweep(bool confirmedByOperator)
         if (binding.page != page || !binding.input) {
             continue;
         }
-        bool valueOk = false;
-        const double parsed = binding.input->text().trimmed().toDouble(&valueOk);
-        if (!valueOk || !std::isfinite(parsed) || !binding.input->hasAcceptableInput()) {
-            reject(fieldName(binding.paramId) + " 数值无效，请检查输入范围。");
+        double parsed;
+        if (!readParameterUiValueByKey(QStringLiteral("analysis/%1").arg(binding.paramId), &parsed)) {
+            reject(startFieldName(binding.paramId) + " 数值无效，请检查输入范围。");
             return;
         }
         const float value = binding.integer ? float(std::lround(parsed)) : float(parsed);
@@ -813,7 +816,7 @@ void MainWindow::startSweep(bool confirmedByOperator)
     const quint16 amplitudeId = page == 1 ? 0x0147 : m_analysisCurrentAxisId ? 0x0154 : 0x0145;
     double amplitude = 0;
     if (!valueFor(amplitudeId, &amplitude) || !(amplitude > 0)) {
-        reject(fieldName(amplitudeId) + " 必须大于 0。");
+        reject(startFieldName(amplitudeId) + " 必须大于 0。");
         return;
     }
 
@@ -838,8 +841,11 @@ void MainWindow::startSweep(bool confirmedByOperator)
         if (connection != m_device.generation() || epoch != m_device.statusEpoch()
             || (m_runGuard && !m_runGuard())) return;
         float confirmed = 0.0f;
-        if (!m_device.sendParameterWriteConfirmed(entry.first, entry.second, &confirmed)) {
-            reject(QString("设备未确认写入 %1 = %2，扫频未开始。").arg(fieldName(entry.first)).arg(entry.second));
+        DeviceSession::Reply reply;
+        if (!m_device.sendParameterWriteConfirmed(entry.first, entry.second, &confirmed, &reply)) {
+            const auto reason = startStateError(connection, epoch);
+            reject(reason.isEmpty() ? tr("写入 %1 失败。%2").arg(startFieldName(entry.first), startReplyText(reply))
+                                    : reason);
             return;
         }
     }
@@ -855,16 +861,11 @@ void MainWindow::startSweep(bool confirmedByOperator)
     }
 
     const int targetMode = (page == 0) ? 1 : 2; // Current_Mode / Speed_Mode
-    float confirmedMode = 0.0f;
-    if (!m_device.writeModeCommand(targetMode, &confirmedMode) ||
-        confirmedMode != targetMode || m_device.error() || m_device.mode() != targetMode) {
-        const bool stopped = connection == m_device.generation()
-            && m_device.writeModeCommand(0) && m_device.mode() == 0;
-        reject(stopped ? tr("未能进入%1模式，已确认停机。").arg(page == 0 ? "电流" : "速度")
-                       : tr("模式切换失败，未确认停机，请立即检查设备状态。"));
+    const auto failure = startMotorMode(targetMode, connection, true);
+    if (!failure.isEmpty()) {
+        reject(failure);
         if (!m_runGuard)
-            StyledMessageDialog::warning(this, tr("模式切换失败"), stopped ? tr("扫频未开始，已确认停机。")
-                : tr("未确认停机，请立即检查设备状态。"));
+            StyledMessageDialog::warning(this, tr("扫频启动失败"), failure);
         if (m_bodePlot) {
             m_bodePlot->clearData();
         }

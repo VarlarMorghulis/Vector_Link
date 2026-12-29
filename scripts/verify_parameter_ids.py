@@ -32,21 +32,24 @@ def check_catalog():
         assert read(Path(tmp) / "fw.h") == read(COMM / "parameter_catalog.h")
     ids = [row["id"] for row in rows]
     assert len(ids) == len(set(ids))
-    bus_ids = {r["id"] for r in rows if r["id"] < 0x8000 and not r["field"].startswith("Sweep.")}
+    bus_ids = {r["id"] for r in rows if r["id"] < 0x8000 and not r["field"].startswith(("Sweep.", "AntiCogging."))}
     assert bus_ids == set(gen.BUS_ADDRESSES)
     return rows
 
 
-def guide_entries(text):
-    section = text.split("### 3.1 ", 1)[1].split("### 3.2 ", 1)[0]
+def guide_entries(text, chapter):
+    section = text.split(f"### {chapter}.1 ", 1)[1].split(f"### {chapter}.2 ", 1)[0]
     entries = {}
     for line in section.splitlines():
         if not line.startswith("|") or "0x" not in line:
             continue
         name, _, _, _, base, code = (c.strip(" *") for c in line.strip("|").split("|"))
         assert name not in entries and len(code) == 3, line
-        assert re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", section.split("参数解释：", 1)[1], re.ASCII), name
         entries[name] = (int(base, 16), code)
+    explanations = section.split("参数解释：", 1)[1]
+    bullets = re.findall(r"^\* (.+)$", explanations, re.M)
+    names = [re.split(r"[：\s]", line, maxsplit=1)[0].strip("*") for line in bullets]
+    assert names == list(entries), "Each parameter needs one explanation in table order"
     assert len({can for can, _ in entries.values()}) == len(entries)
     assert len({uart for _, uart in entries.values()}) == len(entries)
     return entries
@@ -87,7 +90,14 @@ def check_extended(rows, manual):
 def main():
     rows = check_catalog()
     manual = read(GUIDE)
-    entries = guide_entries(manual)
+    entries = guide_entries(manual, 3)
+    firmware_readme = read(COMM.parent / "README.md")
+    assert guide_entries(firmware_readme, 2) == entries
+    bandwidth = next(r for r in rows if r["field"] == "MotorControl.current_bandwidth")
+    assert (bandwidth["minimum"], bandwidth["maximum"], bandwidth["default"]) == ("10", "1500", "100")
+    for document in (manual, firmware_readme):
+        line = next(line for line in document.splitlines() if line.startswith("| **current_bw** |"))
+        assert "| [10,1500] | 100 |" in line
     check_extended(rows, manual)
     for name, limit, usb_id in (("i_set", "i_out_limit", 0x0135),
                                 ("spd_set", "spd_out_limit", 0x0129)):
@@ -126,7 +136,7 @@ def main():
     assert {k for k, _ in entries.values()} == set(can_vl) | set(status)
     assert set(gen.BUS_ADDRESSES.values()) <= set(entries.values())
     for name, (base, code) in entries.items():
-        assert base % 2 == 0 and base not in (0x8E, 0x90, 0x92), name
+        assert base % 2 == 0 and base not in (0x90, 0x92), name
         assert base in enums.values() and base+1 in enums.values(), name
         key = desc[name]
         assert codes[key] == code, name

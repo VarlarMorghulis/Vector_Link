@@ -150,7 +150,7 @@ struct DebugParamSpec
     double lower() const { return outputLimit ? -*outputLimit : minimum; }
     double upper() const { return outputLimit ? *outputLimit : maximum; }
     bool accepts(double v) const {
-        return std::isfinite(v) && (!hasRange || (v >= lower() && v <= upper()));
+        return std::isfinite(float(v)) && (!hasRange || (v >= lower() && v <= upper()));
     }
 };
 
@@ -282,9 +282,9 @@ void resizeDebugInputToText(QLineEdit *input)
     }
 }
 
-QLineEdit *makeDebugLineEdit(QWidget *parent, const QString &value, int decimals = 2)
+NumericInput::Editor *makeDebugLineEdit(QWidget *parent, const QString &value, int decimals = 2)
 {
-    auto *input = new QLineEdit(value, parent);
+    auto *input = new NumericInput::Editor(value, parent);
     input->setObjectName("debugParamInput");
     input->setFrame(false);
     input->setFixedHeight(22);
@@ -299,7 +299,7 @@ QLineEdit *makeDebugLineEdit(QWidget *parent, const QString &value, int decimals
 
 QWidget *makeDebugParamRow(const DebugParamSpec &spec,
                            QWidget *parent,
-                           QLineEdit **inputOut,
+                           NumericInput::Editor **inputOut,
                            const std::function<void(const QString &, QObject *, std::function<void(double)>, std::function<bool(float *)>)> &registerSync,
                            const std::function<void(const QString &, QObject *, double)> &syncValue,
                            const std::function<bool(const QString &, double, QWidget *)> &checkConflict,
@@ -328,7 +328,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     layout->addWidget(label, 0, Qt::AlignVCenter);
     layout->addSpacing(10);
 
-    QLineEdit *input = nullptr;
+    NumericInput::Editor *input = nullptr;
     QComboBox *combo = nullptr;
     QPushButton *zeroButton = nullptr;
     QWidget *editorWidget = nullptr;
@@ -508,12 +508,6 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         input->setReadOnly(!spec.editable);
         input->setFocusPolicy(spec.editable ? Qt::StrongFocus : Qt::NoFocus);
         input->setCursor(spec.editable ? Qt::IBeamCursor : Qt::ArrowCursor);
-        if (spec.hasRange) {
-            auto *validator = new QDoubleValidator(input);
-            validator->setDecimals(spec.decimals);
-            validator->setNotation(QDoubleValidator::StandardNotation);
-            input->setValidator(validator);
-        }
         QObject::connect(input, &QLineEdit::textChanged, input, [input]() {
             resizeDebugInputToText(input);
         });
@@ -523,64 +517,55 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
             }
             bool ok = false;
             double value = input->text().toDouble(&ok);
-            if (!ok) {
-                return false;
-            }
-            if (!spec.accepts(value)) {
+            if (!ok || !input->hasAcceptableInput() || !spec.accepts(value)) {
                 return false;
             }
             *out = float(value);
             return true;
         };
         if (spec.editable) {
-             QObject::connect(input, &QLineEdit::editingFinished, row, [input, row, spec, syncKey, syncValue, sendParamConfirmed, readBack, resetEpoch]() {
-            bool ok = false;
-            double value = input->text().toDouble(&ok);
-            if (!ok) {
-                return;
-            }
-            if (!spec.accepts(value)) {
-                StyledMessageDialog::warning(input,
-                                             QStringLiteral("参数超出范围"),
-                                             QStringLiteral("%1\n允许范围：%2 - %3\n请输入范围内的数值。")
-                                                 .arg(QString::fromLatin1(spec.name))
-                                                 .arg(formatDebugValue(spec.lower(), spec.decimals))
-                                                 .arg(formatDebugValue(spec.upper(), spec.decimals)));
-                input->setFocus();
-                return;
-            }
-            const QSignalBlocker blocker(input);
-            input->setText(formatDebugValue(value, spec.decimals));
-            resizeDebugInputToText(input);
-            syncValue(syncKey, row, value);
-            if (spec.paramId >= 0) {
-                const quint64 epochBefore = resetEpoch ? resetEpoch() : 0;
-                float confirmed = 0.0f;
-                const bool sentOk = sendParamConfirmed(quint16(spec.paramId), float(value), &confirmed);
-                if ((spec.paramId == 0x0135 || spec.paramId == 0x0129) &&
-                    resetEpoch && resetEpoch() != epochBefore) {
+            QObject::connect(input, &QLineEdit::editingFinished, row,
+                [input, row, spec, syncKey, syncValue, sendParamConfirmed, readBack, resetEpoch]() {
+                bool ok = false;
+                double value = input->text().toDouble(&ok);
+                if (!ok || !input->hasAcceptableInput() || !spec.accepts(value)) {
+                    input->restore();
+                    StyledMessageDialog::warning(input, QStringLiteral("参数超出范围"),
+                        QStringLiteral("%1\n允许范围：%2 - %3\n已恢复上一次有效值。")
+                            .arg(QString::fromLatin1(spec.name))
+                            .arg(formatDebugValue(spec.lower(), spec.decimals))
+                            .arg(formatDebugValue(spec.upper(), spec.decimals)));
                     return;
                 }
-                if (!sentOk) {
-                    StyledMessageDialog::warning(input,
-                                                 QStringLiteral("参数更新失败"),
-                                                 QStringLiteral("设备未接受该参数，请检查范围和设备状态。"));
-                    return;
+
+                const QSignalBlocker blocker(input);
+                if (spec.paramId >= 0) {
+                    const quint64 epochBefore = resetEpoch ? resetEpoch() : 0;
+                    float confirmed = 0.0f;
+                    const bool sentOk = sendParamConfirmed(quint16(spec.paramId), float(value), &confirmed);
+                    if ((spec.paramId == 0x0135 || spec.paramId == 0x0129) &&
+                        resetEpoch && resetEpoch() != epochBefore)
+                        return;
+                    // Compare at display precision, e.g. float(0.01) is just below 0.01.
+                    if (!sentOk || !std::isfinite(confirmed)
+                        || !spec.accepts(formatDebugValue(confirmed, spec.decimals).toDouble())) {
+                        input->restore();
+                        resizeDebugInputToText(input);
+                        StyledMessageDialog::warning(input, QStringLiteral("参数更新失败"),
+                            QStringLiteral("设备未接受该参数，请检查范围和设备状态。"));
+                        return;
+                    }
+                    value = confirmed;
                 }
-                value = confirmed;
-                {
-                    const QSignalBlocker confirmedBlocker(input);
-                    input->setText(formatDebugValue(value, spec.decimals));
-                    resizeDebugInputToText(input);
-                }
+                input->acceptText(formatDebugValue(value, spec.decimals));
+                resizeDebugInputToText(input);
                 syncValue(syncKey, row, value);
-                if (QString::fromLatin1(spec.syncKey) == QStringLiteral("current bandwidth")) {
+                if (syncKey == QStringLiteral("current bandwidth")) {
                     readBack(0x0124, QStringLiteral("id kp"));
                     readBack(0x0125, QStringLiteral("id ki"));
                     readBack(0x0126, QStringLiteral("iq kp"));
                     readBack(0x0127, QStringLiteral("iq ki"));
                 }
-            }
             });
         }
         input->setProperty("gainParamId",spec.paramId);
@@ -595,7 +580,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
         registerSync(syncKey, row, [input, spec](double value) {
             const QSignalBlocker blocker(input);
             if (spec.outputLimit) value = std::clamp(value, spec.lower(), spec.upper());
-            input->setText(formatDebugValue(value, spec.decimals));
+            input->acceptText(formatDebugValue(value, spec.decimals));
             resizeDebugInputToText(input);
             input->clearFocus();
         }, readInput);
@@ -660,7 +645,7 @@ QWidget *makeDebugParamRow(const DebugParamSpec &spec,
     return row;
 }
 
-QLineEdit *makeRangeEdit(QWidget *parent, const QString &text)
+NumericInput::Editor *makeRangeEdit(QWidget *parent, const QString &text)
 {
     auto *input = makeDebugLineEdit(parent, text);
     input->setObjectName("debugSliderRangeInput");
@@ -699,7 +684,7 @@ QWidget *MainWindow::createControlCard()
           {"Id Ki", "0", "", "电流环d轴积分系数", "id ki", 0.0, 0.0, false, 3, "", true, 0x0125},
           {"Iq Kp", "0", "", "电流环q轴比例系数", "iq kp", 0.0, 0.0, false, 3, "", true, 0x0126},
           {"Iq Ki", "0", "", "电流环q轴积分系数", "iq ki", 0.0, 0.0, false, 3, "", true, 0x0127},
-           {"Current Bandwidth", "100", "Hz", "电流环带宽", "current bandwidth", 10.0, 1000.0, true, 0, "", true, 0x0128}},
+           {"Current Bandwidth", "100", "Hz", "电流环设定带宽，用于计算 d、q 轴 PI 增益", "current bandwidth", 10.0, 1500.0, true, 0, "", true, 0x0128}},
          0,
          -3.0,
          3.0,
@@ -751,6 +736,16 @@ QWidget *MainWindow::createControlCard()
          {{"Calib Current", "5", "A", "辨识和校准模式下的电流", "calib current", 1.0, 30.0, true, 1, "", true, 0x0110},
           {"Direction", "1", "", "编码器方向", "debug calib direction", 0.0, 0.0, false, 0, "1;-1", false, -1},
           {"Offset", "0", "", "编码器偏移", "debug calib offset", 0.0, 0.0, false, 0, "", false, -1}},
+         -1,
+         0.0,
+         0.0,
+         2,
+         ""},
+        {"Anticogging Calibration",
+         {{"Calib Current", "5", "A", "抗齿槽校准时速度环的电流上限，独立于 Current Output Limit", "calib current", 1.0, 30.0, true, 1, "", true, 0x0110},
+          {"Speed Kp", "0.25", "", "速度环比例系数", "speed kp", 0.001, 80.0, true, 3, "", true, 0x012A},
+          {"Speed Ki", "2.5", "", "速度环积分系数", "speed ki", 0.0, 80.0, true, 3, "", true, 0x012B},
+          {"Map Valid", "invalid", "", "当前主编码器的补偿表是否有效。显示 valid 后，仍需在 Advanced 中开启 Anticogging Enable。", "anticogging map valid", 0.0, 0.0, false, 0, "invalid;valid", false, 0x0156}},
          -1,
          0.0,
          0.0,
@@ -846,11 +841,17 @@ QWidget *MainWindow::createControlCard()
         return m_device.sendParameterWrite(paramId, value);
     };
     auto sendDebugParamConfirmed = [this](quint16 paramId, float value, float *confirmed) {
+        if (!m_device.isOpen()) {
+            *confirmed = value; // Keep local edits until the next device readback.
+            return true;
+        }
         return m_device.sendParameterWriteConfirmed(paramId, value, confirmed);
     };
     auto readDebugParam = [this](quint16 paramId, const QString &key) {
         syncParameterFromDevice(paramId, key);
-        if (key == QStringLiteral("Sensorless enable") || key == QStringLiteral("MTPA/Field Weakening enable")) {
+        if (key == QStringLiteral("Sensorless enable") ||
+            key == QStringLiteral("MTPA/Field Weakening enable") ||
+            key == QStringLiteral("Anticogging enable")) {
             enforceSensorlessMtpaExclusivityAfterLoad(this);
         } else if (key == QStringLiteral("current bandwidth")) {
             syncParameterFromDevice(0x0124, QStringLiteral("id kp"));
@@ -884,10 +885,10 @@ QWidget *MainWindow::createControlCard()
 			m_device.readDeviceStatus();
 		}
 	};
-    QList<QLineEdit *> refInputs;
+    QList<NumericInput::Editor *> refInputs;
     QList<QList<DebugRuntimeBinding>> modeBindings;
-    QLabel *calibOnBoardLabel = nullptr;
-    QLabel *calibExternalLabel = nullptr;
+    QList<QLabel *> calibOnBoardLabels;
+    QList<QLabel *> calibExternalLabels;
     QWidget *encoderCalibPage = nullptr;
     for (int modeIdx = 0; modeIdx < modes.size(); ++modeIdx) {
         const auto &mode = modes.at(modeIdx);
@@ -904,11 +905,11 @@ QWidget *MainWindow::createControlCard()
         pageLayout->setContentsMargins(0, 0, 4, 0);
         pageLayout->setSpacing(6);
 
-        QLineEdit *refInput = nullptr;
+        NumericInput::Editor *refInput = nullptr;
         QList<DebugRuntimeBinding> pageBindings;
         for (int row = 0; row < mode.params.size(); ++row) {
             const DebugParamSpec &paramSpec = mode.params.at(row);
-            QLineEdit **targetInput = row == mode.refIndex ? &refInput : nullptr;
+            NumericInput::Editor **targetInput = row == mode.refIndex ? &refInput : nullptr;
             DebugRuntimeBinding binding;
             std::function<void()> customUpload;
             std::function<void(QWidget *)> customExplain;
@@ -969,8 +970,10 @@ QWidget *MainWindow::createControlCard()
                 pageBindings.append(std::move(binding));
             }
         }
-        if (modeIdx == 4) {
-            encoderCalibPage = page;
+        if (modeIdx == 4 || modeIdx == 5) {
+            if (modeIdx == 4) {
+                encoderCalibPage = page;
+            }
             pageLayout->addSpacing(10);
             auto *sourceRow = new QWidget(page);
             sourceRow->setObjectName("debugParamRow");
@@ -978,16 +981,18 @@ QWidget *MainWindow::createControlCard()
             auto *sourceLayout = new QHBoxLayout(sourceRow);
             sourceLayout->setContentsMargins(12, 0, 8, 0);
             sourceLayout->setSpacing(0);
-            calibOnBoardLabel = new QLabel(QStringLiteral("On Board"), sourceRow);
-            calibOnBoardLabel->setObjectName("debugEncoderSourceLabel");
-            calibOnBoardLabel->setAlignment(Qt::AlignCenter);
-            calibExternalLabel = new QLabel(QStringLiteral("External"), sourceRow);
-            calibExternalLabel->setObjectName("debugEncoderSourceLabel");
-            calibExternalLabel->setAlignment(Qt::AlignCenter);
+            auto *onBoardLabel = new QLabel(QStringLiteral("On Board"), sourceRow);
+            onBoardLabel->setObjectName("debugEncoderSourceLabel");
+            onBoardLabel->setAlignment(Qt::AlignCenter);
+            auto *externalLabel = new QLabel(QStringLiteral("External"), sourceRow);
+            externalLabel->setObjectName("debugEncoderSourceLabel");
+            externalLabel->setAlignment(Qt::AlignCenter);
+            calibOnBoardLabels.append(onBoardLabel);
+            calibExternalLabels.append(externalLabel);
             sourceLayout->addStretch(1);
-            sourceLayout->addWidget(calibOnBoardLabel, 0, Qt::AlignVCenter);
+            sourceLayout->addWidget(onBoardLabel, 0, Qt::AlignVCenter);
             sourceLayout->addStretch(1);
-            sourceLayout->addWidget(calibExternalLabel, 0, Qt::AlignVCenter);
+            sourceLayout->addWidget(externalLabel, 0, Qt::AlignVCenter);
             sourceLayout->addStretch(1);
             pageLayout->addWidget(sourceRow);
         }
@@ -1047,17 +1052,21 @@ QWidget *MainWindow::createControlCard()
         }
     }
 
-    auto refreshEncoderCalibrationUi = [this, calibOnBoardLabel, calibExternalLabel]() {
+    auto refreshEncoderCalibrationUi = [this, calibOnBoardLabels, calibExternalLabels]() {
         const ActiveEncoderTarget target = activeCalibrationEncoder();
-        if (calibOnBoardLabel) {
-            calibOnBoardLabel->setProperty("active", target == ActiveEncoderTarget::OnBoard);
-            calibOnBoardLabel->style()->unpolish(calibOnBoardLabel);
-            calibOnBoardLabel->style()->polish(calibOnBoardLabel);
+        for (auto *label : calibOnBoardLabels) {
+            if (label) {
+                label->setProperty("active", target == ActiveEncoderTarget::OnBoard);
+                label->style()->unpolish(label);
+                label->style()->polish(label);
+            }
         }
-        if (calibExternalLabel) {
-            calibExternalLabel->setProperty("active", target == ActiveEncoderTarget::External);
-            calibExternalLabel->style()->unpolish(calibExternalLabel);
-            calibExternalLabel->style()->polish(calibExternalLabel);
+        for (auto *label : calibExternalLabels) {
+            if (label) {
+                label->setProperty("active", target == ActiveEncoderTarget::External);
+                label->style()->unpolish(label);
+                label->style()->polish(label);
+            }
         }
 
         double dirValue = 1.0;
@@ -1167,6 +1176,13 @@ QWidget *MainWindow::createControlCard()
                 QStringLiteral("\u542f\u7528 Encoder Calibration \u524d\uff0c\u8bf7\u5148\u5c06 Sensorless Enable \u8bbe\u4e3a\u5931\u80fd\uff08disable\uff09\u72b6\u6001\u3002"));
             return;
         }
+        if (index == 5 && sensorlessEnabled) {
+            StyledMessageDialog::warning(
+                this,
+                QStringLiteral("\u65e0\u6cd5\u542f\u52a8\u6297\u9f7f\u69fd\u6821\u51c6"),
+                QStringLiteral("\u542f\u7528 Anticogging Calibration \u524d\uff0c\u8bf7\u5148\u5c06 Sensorless Enable \u8bbe\u4e3a\u5931\u80fd\uff08disable\uff09\u72b6\u6001\u3002"));
+            return;
+        }
         if (index == 2 && sensorlessEnabled) {
             StyledMessageDialog::warning(
                 this,
@@ -1183,6 +1199,13 @@ QWidget *MainWindow::createControlCard()
                 QStringLiteral("\u5f53\u524d\u672a\u4f7f\u80fd\u4efb\u4f55\u7f16\u7801\u5668\uff0c\u8bf7\u5148\u5728\u53c2\u6570\u9875\u4f7f\u80fd On Board \u6216 External \u7f16\u7801\u5668\u3002"));
             return;
         }
+        if (index == 5 && encTarget == ActiveEncoderTarget::None) {
+            StyledMessageDialog::warning(
+                this,
+                QStringLiteral("\u65e0\u6cd5\u542f\u52a8\u6297\u9f7f\u69fd\u6821\u51c6"),
+                QStringLiteral("\u5f53\u524d\u672a\u4f7f\u80fd\u4efb\u4f55\u7f16\u7801\u5668\uff0c\u8bf7\u5148\u5728\u53c2\u6570\u9875\u4f7f\u80fd On Board \u6216 External \u7f16\u7801\u5668\u3002"));
+            return;
+        }
         if ((index == 0 || index == 1 || index == 2) && !sensorlessEnabled && encTarget == ActiveEncoderTarget::None) {
             StyledMessageDialog::warning(
                 this,
@@ -1195,47 +1218,72 @@ QWidget *MainWindow::createControlCard()
             StyledMessageDialog::warning(this, QStringLiteral("\u8bbe\u5907\u672a\u8fde\u63a5"), QStringLiteral("\u8bf7\u5148\u8fde\u63a5\u8bbe\u5907\u540e\u518d\u542f\u52a8\u7535\u673a\u3002"));
             return;
         }
+
+        const QString confirmPrompt = calibrationStartConfirmPrompt(index);
+        if (!m_runGuard && !confirmPrompt.isEmpty()) {
+            if (!StyledMessageDialog::confirm(this,
+                                              QStringLiteral("\u5b89\u5168\u63d0\u793a"),
+                                              confirmPrompt,
+                                              QStringLiteral("OK"),
+                                              QStringLiteral("Cancel"))) {
+                return;
+            }
+            if (!m_device.isOpen()) {
+                return;
+            }
+        }
+
         const auto connection = m_device.generation();
         const auto epoch = m_device.statusEpoch();
         if (!checkRunConditions(connection, epoch)) return;
-        // Sync encoder enable and sensorless/MTPA flags (disabling 0-valued flags first)
+        // Sync encoder enable and sensorless/MTPA/anticogging flags (disabling 0-valued flags first)
         double onBoardVal = 0.0;
         double externalVal = 1.0;
         double mtpaVal = 0.0;
+        double anticogVal = 0.0;
         readParameterUiValueByKey(QStringLiteral("On Board encoder enable"), &onBoardVal);
         readParameterUiValueByKey(QStringLiteral("External encoder enable"), &externalVal);
         readParameterUiValueByKey(QStringLiteral("MTPA/Field Weakening enable"), &mtpaVal);
-        const auto writeFlag = [&](quint16 id, bool enabled) {
+        readParameterUiValueByKey(QStringLiteral("Anticogging enable"), &anticogVal);
+        const auto writeSetting = [&](quint16 id, float target, bool flag) {
+            if (m_runGuard && !m_runGuard()) return false;
+            auto reason = startStateError(connection, epoch);
             float actual = -1;
-            const float target = enabled ? 1.f : 0.f;
-            return connection == m_device.generation() && epoch == m_device.statusEpoch()
-                && (!m_runGuard || m_runGuard())
-                && m_device.sendParameterWriteConfirmed(id, target, &actual) && actual == target;
+            if (reason.isEmpty()) {
+                DeviceSession::Reply reply;
+                if (m_device.sendParameterWriteConfirmed(id, target, &actual, &reply)
+                    && (!flag || actual == target))
+                    return true;
+                reason = startStateError(connection, epoch);
+                if (reason.isEmpty())
+                    reason = tr("写入 %1 失败。%2").arg(startFieldName(id), startReplyText(reply));
+            }
+            if (!m_runGuard && !m_serialDisconnectWarningShown)
+                StyledMessageDialog::warning(this, tr("启动已取消"), reason);
+            return false;
         };
-        if (!writeFlag(0x0105, onBoardVal >= 0.5) || !writeFlag(0x010A, externalVal >= 0.5)
-            || !writeFlag(sensorlessEnabled ? 0x0122 : 0x010F, false)
-            || !writeFlag(sensorlessEnabled ? 0x010F : 0x0122, sensorlessEnabled || mtpaVal >= 0.5)) {
-            if (!m_runGuard)
-                StyledMessageDialog::warning(this, tr("启动已取消"), tr("未确认编码器或控制模式设置。"));
-            return;
-        }
+        const auto writeFlag = [&](quint16 id, bool enabled) {
+            return writeSetting(id, enabled ? 1.f : 0.f, true);
+        };
+        const bool flagsOk = writeFlag(0x0105, onBoardVal >= 0.5)
+            && writeFlag(0x010A, externalVal >= 0.5)
+            && (sensorlessEnabled
+                    ? (writeFlag(0x0122, false) && writeFlag(0x0155, false) && writeFlag(0x010F, true))
+                    : (writeFlag(0x010F, false) && writeFlag(0x0122, mtpaVal >= 0.5) && writeFlag(0x0155, anticogVal >= 0.5)));
+        if (!flagsOk) return;
 
         for (const auto &binding : modeBindings.at(index)) {
-            if (connection != m_device.generation() || epoch != m_device.statusEpoch()
-                || (m_runGuard && !m_runGuard())) return;
             if (binding.paramId == 0x010F) {
                 continue;
             }
             float value = 0.0f;
             if (!binding.readValue || !binding.readValue(&value)) {
-                StyledMessageDialog::warning(this, QStringLiteral("参数无效"),
-                                             QStringLiteral("请检查当前模式的设定值及允许范围。"));
+                if (!m_runGuard)
+                    StyledMessageDialog::warning(this, tr("参数无效"),
+                        tr("%1 的设定值无效，请检查输入范围。").arg(startFieldName(binding.paramId)));
                 return;
             }
-            float confirmedValue = 0.0f;
-            if (!m_device.sendParameterWriteConfirmed(binding.paramId, value, &confirmedValue)) {
-                return;
-            }
+            if (!writeSetting(binding.paramId, value, false)) return;
         }
         if (index == 0) {
             syncParameterFromDevice(0x0124, QStringLiteral("id kp"));
@@ -1245,21 +1293,13 @@ QWidget *MainWindow::createControlCard()
         }
 
         if (!checkRunConditions(connection, epoch)) return;
-        const int targetMode = index + 1;
-        float confirmedMode = 0.0f;
-        const bool modeAccepted = m_device.writeModeCommand(targetMode, &confirmedMode)
-            && confirmedMode == targetMode;
-        if (modeAccepted && m_device.error() == 0 && m_device.mode() == targetMode) {
+        const auto failure = startMotorMode(index + 1, connection, false);
+        if (failure.isEmpty()) {
             m_debugRunLocked = true;
             updateDebugRunStopState();
-        } else {
-            const bool stopped = m_device.generation() == connection
-                && m_device.writeModeCommand(0) && m_device.mode() == 0;
-            if (targetMode == 1 || targetMode == 2)
-                resetCurrentSpeedSetpoints(m_device.generation() == connection && m_device.isOpen());
-            if (!m_runGuard)
-                StyledMessageDialog::warning(this, tr("启动未确认"), stopped ? tr("已取消启动并确认停机。")
-                    : tr("未确认停机，请立即检查设备状态。"));
+        } else if (!m_runGuard) {
+            StyledMessageDialog::warning(this, tr("%1启动失败").arg(topDisplayModeText(
+                static_cast<DebugDisplayMode>(index + 1))), failure);
         }
     });
     QObject::connect(stopButton, &QPushButton::clicked, card, [this]() {
@@ -1294,11 +1334,11 @@ QWidget *MainWindow::createControlCard()
         if (ref.outputLimit) {
             if (value < minimum) {
                 minimum = value;
-                minimumInput->setText(formatDebugValue(minimum, mode.decimals));
+                minimumInput->acceptText(formatDebugValue(minimum, mode.decimals));
             }
             if (value > maximum) {
                 maximum = value;
-                maximumInput->setText(formatDebugValue(maximum, mode.decimals));
+                maximumInput->acceptText(formatDebugValue(maximum, mode.decimals));
             }
         }
         if (maximum <= minimum) return;
@@ -1339,11 +1379,11 @@ QWidget *MainWindow::createControlCard()
             const int decimals = modes.at(index).decimals;
             if (minOk && minimum > 0.0) {
                 const QSignalBlocker blocker(minimumInput);
-                minimumInput->setText(formatDebugValue(0.0, decimals));
+                minimumInput->acceptText(formatDebugValue(0.0, decimals));
             }
             if (maxOk && maximum < 0.0) {
                 const QSignalBlocker blocker(maximumInput);
-                maximumInput->setText(formatDebugValue(0.0, decimals));
+                maximumInput->acceptText(formatDebugValue(0.0, decimals));
             }
         }
     };
@@ -1465,7 +1505,7 @@ QWidget *MainWindow::createControlCard()
         const QString displayText = formatDebugValue(value, mode.decimals);
         if (input->text() != displayText) {
             const QSignalBlocker blocker(input);
-            input->setText(displayText);
+            input->acceptText(displayText);
             resizeDebugInputToText(input);
         }
         sendSetpointFromSlider(false);
@@ -1477,7 +1517,8 @@ QWidget *MainWindow::createControlCard()
         bool okLo = false, okHi = false;
         const double lo = minimumInput->text().toDouble(&okLo);
         const double hi = maximumInput->text().toDouble(&okHi);
-        if (okLo && okHi && std::isfinite(lo) && std::isfinite(hi) && lo < hi)
+        const auto &ref = modes.at(index).params.at(modes.at(index).refIndex);
+        if (okLo && okHi && lo < hi && ref.accepts(lo) && ref.accepts(hi))
             (*sliderRanges)[index] = {lo, hi};
     };
 
@@ -1498,8 +1539,8 @@ QWidget *MainWindow::createControlCard()
             hi = ref.outputLimit ? std::min(mode.maximum, ref.upper()) : mode.maximum;
         }
         if (lo == hi) lo = hi = 0.0; // Speed Output Limit = 0, avoid displaying -0.00.
-        minimumInput->setText(formatDebugValue(lo, mode.decimals));
-        maximumInput->setText(formatDebugValue(hi, mode.decimals));
+        minimumInput->acceptText(formatDebugValue(lo, mode.decimals));
+        maximumInput->acceptText(formatDebugValue(hi, mode.decimals));
         slider->setEnabled(hi > lo);
         const QSignalBlocker blocker(slider);
         slider->setValue(valueToSlider(refInputs.at(index)->text().toDouble(), lo, hi));
@@ -1520,7 +1561,7 @@ QWidget *MainWindow::createControlCard()
             const double value = input->text().toDouble();
             if (std::abs(value) > *limit) {
                 const QSignalBlocker blocker(input);
-                input->setText(formatDebugValue(std::clamp(value, -*limit, *limit), 2));
+                input->acceptText(formatDebugValue(std::clamp(value, -*limit, *limit), 2));
                 resizeDebugInputToText(input);
             }
             (*lastSentSetpoints)[i] = std::numeric_limits<double>::quiet_NaN();
@@ -1608,6 +1649,22 @@ QWidget *MainWindow::createControlCard()
     applyMode(0);
     updateDebugRunStopState();
     return card;
+}
+
+QString MainWindow::calibrationStartConfirmPrompt(int debugTabIndex) const
+{
+    if (debugTabIndex == 3) {
+        return QStringLiteral("开始参数辨识前，请确保电机处于空载状态且转轴可自由旋转。");
+    }
+    if (debugTabIndex == 4) {
+        return QStringLiteral("开始编码器校准前，请确保已正确设置电机极对数，电机空载或轻载且转轴可双向自由旋转。");
+    }
+    if (debugTabIndex == 5) {
+        return QStringLiteral("请先完成参数辨识和编码器校准。\n"
+                              "确保电机空载，有感正反转均能持续稳定运行。\n"
+                              "校准仅按 Calib Current 限流，请核对。");
+    }
+    return QString();
 }
 
 QWidget *MainWindow::createParameterTable()

@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "channelwidgets.h"
+#include "parameter_catalog.h"
 
 #include "styledmessagedialog.h"
 
@@ -9,6 +10,7 @@
 #include <QSignalBlocker>
 #include <QSerialPortInfo>
 #include <QTimer>
+#include <cmath>
 
 namespace {
 constexpr quint16 Stm32VendorId = 0x0483;
@@ -56,17 +58,122 @@ QWidget *MainWindow::createSerialPanel()
     return card;
 }
 
+QString MainWindow::startFaultText(int fault)
+{
+    const auto name = topFaultText(static_cast<DebugFault>(fault));
+    return name.isEmpty() ? tr("设备报告未知故障（代码 %1）。").arg(fault)
+                          : tr("设备报告%1（故障码 %2）。").arg(name).arg(fault);
+}
+
+QString MainWindow::startReplyText(DeviceSession::Reply reply)
+{
+    using Reply = DeviceSession::Reply;
+    switch (reply) {
+    case Reply::SendFailed: return tr("指令发送失败，请检查 USB 连接。");
+    case Reply::NoResponse: return tr("未收到有效应答，请检查 USB 连接。");
+    case Reply::CrcError: return tr("设备校验指令失败。");
+    case Reply::BadFrame: return tr("设备收到的指令格式有误。");
+    case Reply::UnknownOp: return tr("当前固件不支持此指令。");
+    case Reply::UnknownParam: return tr("当前固件不支持此参数。");
+    case Reply::TypeError: return tr("参数类型错误。");
+    case Reply::OutOfRange: return tr("设定值超出固件允许范围。");
+    case Reply::WriteDenied: return tr("当前设备状态不允许写入。");
+    case Reply::Busy: return tr("设备忙，未接受本次指令。");
+    case Reply::PayloadTooLong: return tr("指令数据过长。");
+    case Reply::Ok: return tr("设备回读值与设定值不一致。");
+    }
+    return tr("设备拒绝指令（状态码 %1）。").arg(int(reply));
+}
+
+QString MainWindow::startFieldName(quint16 id)
+{
+    if (id == VectorLinkParameters::OnBoardEncoderEnable) return tr("板载编码器开关");
+    if (id == VectorLinkParameters::ExternalEncoderEnable) return tr("外接编码器开关");
+    for (const auto &d : VectorLinkParameters::all())
+        if (d.id == id) return QString::fromUtf8(d.name);
+    return tr("参数 0x%1").arg(id, 4, 16, QLatin1Char('0'));
+}
+
+QString MainWindow::startStateError(quint64 connection, quint64 epoch) const
+{
+    if (m_firmwareUploadActive) return tr("正在刷写固件，请等待刷写完成。");
+    if (m_serialCloseInProgress || !m_serialConnectionEstablished || !m_device.isOpen()
+        || m_device.generation() != connection)
+        return tr("设备连接已断开或切换，请重新确认连接。");
+    if (m_device.error()) return startFaultText(m_device.error());
+    if (m_sweepDisablePending) return tr("扫频正在停止，请等待电机释放。");
+    if (m_device.mode() != 0) {
+        const auto name = topDisplayModeText(static_cast<DebugDisplayMode>(m_device.mode()));
+        return tr("设备仍处于%1，请先停机。").arg(name.isEmpty() ? tr("模式 %1").arg(m_device.mode()) : name);
+    }
+    if (m_device.statusEpoch() != epoch) return tr("启动准备期间设备状态发生变化，请核对后再启动。");
+    return {};
+}
+
 bool MainWindow::checkRunConditions(quint64 generation, quint64 epoch)
 {
-    if (!m_sweepDisablePending && !m_serialCloseInProgress && m_serialConnectionEstablished && !m_firmwareUploadActive
-        && m_device.generation() == generation && m_device.statusEpoch() == epoch
-        && m_device.mode() == 0 && m_device.error() == 0 && m_device.confirmIdle()
-        && (!m_runGuard || m_runGuard()))
+    DeviceSession::IdleCheck check;
+    if (startStateError(generation, epoch).isEmpty() && m_device.confirmIdle(&check) && (!m_runGuard || m_runGuard()))
         return true;
-    if (!m_runGuard)
-        StyledMessageDialog::warning(this, tr("已取消启动"),
-            tr("未能确认设备已停机且无故障。请检查通信和故障状态，再重试。"));
+    if (!m_runGuard && !m_serialDisconnectWarningShown) {
+        auto reason = startStateError(generation, epoch);
+        if (reason.isEmpty()) {
+            if (check.fault) reason = startFaultText(check.fault);
+            else if (check.mode) reason = tr("设备仍处于模式 %1，请先停机。").arg(check.mode);
+            else if (check.reply != DeviceSession::Reply::Ok)
+                reason = tr("读取设备状态失败。%1").arg(startReplyText(check.reply));
+            else reason = tr("设备返回的模式或故障码无效。");
+        }
+        StyledMessageDialog::warning(this, tr("启动已取消"), reason);
+    }
     return false;
+}
+
+QString MainWindow::startMotorMode(int targetMode, quint64 connection, bool forSweep)
+{
+    using Reply = DeviceSession::Reply;
+    Reply reply;
+    float confirmed = 0;
+    const bool accepted = m_device.writeModeCommand(targetMode, &confirmed, &reply);
+    if (accepted && confirmed == targetMode && !m_device.error() && m_device.mode() == targetMode)
+        return {};
+
+    // Stop immediately. A stop ACK can replace the mode and a later event can clear the fault.
+    const int mode = m_device.mode();
+    int fault = m_device.error();
+    const auto sameDevice = [&] { return m_device.generation() == connection && m_device.isOpen(); };
+    const bool stopped = sameDevice() && m_device.writeModeCommand(0) && m_device.mode() == 0;
+    if (!forSweep && (targetMode == 1 || targetMode == 2))
+        resetCurrentSpeedSetpoints(sameDevice());
+    if (!fault && sameDevice()) fault = m_device.error();
+    // A mode NACK may arrive before the fault event. Never delay a stop to read diagnostics.
+    if (!fault && stopped && sameDevice() && reply != Reply::NoResponse && reply != Reply::SendFailed) {
+        float code = 0;
+        if (m_device.readParameterValue(VectorLinkParameters::Error, &code) && sameDevice()
+            && code > 0 && code <= 255 && std::trunc(code) == code)
+            fault = int(code);
+        if (!fault && sameDevice()) fault = m_device.error();
+    }
+
+    QString cause;
+    if (fault)
+        cause = startFaultText(fault);
+    else if (!sameDevice())
+        cause = tr("启动时设备连接已断开或切换。");
+    else if (reply == Reply::WriteDenied && (targetMode == 1 || targetMode == 2))
+        cause = tr("有感控制未检测到已启用的主编码器。");
+    else if (reply == Reply::WriteDenied && targetMode != 4)
+        cause = tr("此模式需要启用主编码器并关闭无感控制。");
+    else if (reply == Reply::OutOfRange)
+        cause = tr("固件不支持所选模式（模式 %1）。").arg(targetMode);
+    else if (reply == Reply::Ok) {
+        const auto reported = confirmed != targetMode ? confirmed : mode;
+        cause = reported == 0 ? tr("设备返回失能状态，未上报故障码。")
+                              : tr("设备返回模式 %1，与所选模式 %2 不符。").arg(reported).arg(targetMode);
+    } else
+        cause = startReplyText(reply);
+    return cause + (stopped && sameDevice() && m_device.mode() == 0 ? tr("\n已确认停机。")
+                       : tr("\n未确认停机，请立即检查设备状态。"));
 }
 
 void MainWindow::refreshPorts()

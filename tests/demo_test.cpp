@@ -6,6 +6,8 @@
 #include <QApplication>
 #include <QDir>
 #include <QEventLoop>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QSettings>
 #include <QSlider>
 #include <QTemporaryDir>
@@ -87,6 +89,87 @@ public:
                 && actual == 190, "manual read keeps confirmation");
     }
 
+    static void exerciseNumericEdits()
+    {
+        DemoDevice transport;
+        MainWindow w(nullptr, &transport);
+        w.preloadDeferredPages();
+        int writes = 0;
+        QObject::connect(&w.m_device, &DeviceSession::parameterWriteStarted, &w,
+                         [&](quint16) { ++writes; });
+        QTimer dismiss;
+        QObject::connect(&dismiss, &QTimer::timeout, &w, [] {
+            if (auto *modal = QApplication::activeModalWidget()) modal->close();
+        });
+        dismiss.start(10);
+        auto editor = [&](int id, const QString &name) -> QLineEdit * {
+            for (auto *input : w.findChildren<QLineEdit *>(name))
+                if (input->property("gainParamId").toInt() == id) return input;
+            qFatal("missing numeric editor %x", id);
+        };
+        auto reject = [&](QLineEdit *input, const QString &text) {
+            const auto before = input->text();
+            const int count = writes;
+            input->setText(text);
+            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(input, &enter);
+            require(input->text() == before && writes == count, "invalid edit rolled back without writing");
+        };
+        auto *bw = editor(0x128, "debugParamInput");
+        for (int hz : {10, 1500}) {
+            const int count = writes;
+            bw->setText(QString::number(hz));
+            bw->editingFinished();
+            float readback = 0;
+            require(writes == count + 1 && w.m_device.readParameterValue(0x128, &readback)
+                    && readback == hz, "current bandwidth endpoints");
+            reject(bw, "1501");
+            reject(bw, "9");
+            reject(bw, "");
+        }
+        w.syncParameterUiValueByKey("current bandwidth", 625);
+        reject(bw, "1600");
+        require(bw->text().toInt() == 625, "rollback follows device readback");
+        for (const auto &text : {QStringLiteral("1700"), QStringLiteral("-")}) {
+            const int count = writes;
+            bw->selectAll();
+            bw->insert(text);
+            QFocusEvent leave(QEvent::FocusOut, Qt::TabFocusReason);
+            QApplication::sendEvent(bw, &leave);
+            require(writes == count && bw->text() == "625", "tab away restores without writing");
+        }
+        w.syncParameterUiValueByKey("current output limit", 2);
+        w.syncParameterUiValueByKey("current ref", -1.25);
+        reject(editor(0x135, "debugParamInput"), "-2.01");
+        reject(editor(0x101, "paramEditInput"), "-0.1");
+        reject(editor(0x109, "paramEditInput"), "32769");
+        reject(editor(0x13f, "paramEditInput"), "10.01");
+        w.syncParameterUiValueByKey("max speed", 55);
+        reject(editor(0x146, "debugParamInput"), "-55.1");
+        reject(editor(0x147, "debugParamInput"), "-1");
+        auto *pole = editor(0x100, "paramEditInput");
+        pole->setText("11");
+        pole->editingFinished();
+        require(pole->text() == "11", "updated pole pairs");
+        pole->setText("22");
+        const int count = writes;
+        w.downloadAllParameters();
+        require(writes == count, "batch rejected before any writes");
+        pole->editingFinished();
+        require(pole->text() == "11", "parameter restored");
+        pole->setText("23");
+        pole->parentWidget()->findChild<QPushButton *>("paramStepButton")->click();
+        require(writes == count && pole->text() == "11", "step cannot clamp an invalid value");
+        auto *end = editor(0x149, "debugParamInput");
+        end->setText("2100");
+        end->editingFinished();
+        reject(end, "4001");
+        require(end->text().toDouble() == 2100, "local sweep setting restored");
+        w.restoreDefaultParameters();
+        reject(bw, "1");
+        require(bw->text() == "100", "rollback follows default restoration");
+    }
+
     static void exerciseRestore()
     {
         DemoDevice transport;
@@ -101,7 +184,7 @@ public:
             // The demo starts with an identified motor, unlike factory defaults.
             expected[d.id] = (d.id >= 0x101 && d.id <= 0x104) ? 0.f : value;
         }
-        require(expected.size() == 72 && w.m_analysisParams.size() == 16, "editable device fields");
+        require(expected.size() == 73 && w.m_analysisParams.size() == 16, "editable device fields");
         const QMap<quint16, float> previous = {
             {0x128, 300}, {0x12a, 0.01f}, {0x12b, 0.2f},
             {0x12d, 100}, {0x12e, 100}, {0x130, 0.0624f},
@@ -271,6 +354,7 @@ int main(int argc, char **argv)
     app.setOrganizationName("Vector Link Test");
     app.setApplicationName("Demo");
     DemoIntegrationTest::exerciseConnectionReadback();
+    DemoIntegrationTest::exerciseNumericEdits();
     DemoIntegrationTest::exerciseRestore();
     DemoIntegrationTest::run();
     DemoIntegrationTest::exerciseSwitch(app);

@@ -328,8 +328,9 @@ bool DeviceSession::waitForParameterResponse(quint8 seq, quint8 expectedOp, quin
     return false;
 }
 
-bool DeviceSession::exchangeParameter(quint16 id, const float *writeValue, float *responseValue)
+bool DeviceSession::exchangeParameter(quint16 id, const float *writeValue, float *responseValue, Reply *status)
 {
+    if (status) *status = Reply::SendFailed;
     if (!available()) {
         return false;
     }
@@ -351,12 +352,14 @@ bool DeviceSession::exchangeParameter(quint16 id, const float *writeValue, float
     flush();
 
     ParamResponse reply;
+    if (status) *status = Reply::NoResponse;
     const quint8 op = writeValue ? VectorLinkProtocol::OpParamWriteOneResp
                                  : VectorLinkProtocol::OpParamReadOneResp;
     if (!waitForParameterResponse(seq, op, id, reply) || generation() != connection || !available()) {
         return false;
     }
     // A NACK can still carry the device's current value.
+    if (status) *status = static_cast<Reply>(reply.status);
     if (responseValue) {
         *responseValue = readFloat32(reply.payload, 2);
     }
@@ -368,15 +371,16 @@ bool DeviceSession::readParameterValue(quint16 paramId, float *value)
     return value && exchangeParameter(paramId, nullptr, value);
 }
 
-bool DeviceSession::sendParameterWriteConfirmed(quint16 paramId, float value, float *confirmedValue)
+bool DeviceSession::sendParameterWriteConfirmed(quint16 paramId, float value, float *confirmedValue, Reply *reply)
 {
-    return exchangeParameter(paramId, &value, confirmedValue);
+    return exchangeParameter(paramId, &value, confirmedValue, reply);
 }
 
 // A cached or partial poll is suitable for display only. Arming requires two
 // fresh replies from one connection, with no intervening status event.
-bool DeviceSession::confirmIdle()
+bool DeviceSession::confirmIdle(IdleCheck *details)
 {
+    if (details) *details = {};
     if (!available() || exchangeActive())
         return false;
     m_statusPollPending = false;
@@ -386,10 +390,19 @@ bool DeviceSession::confirmIdle()
         return available() && generation() == connection && statusEpoch() == epoch;
     };
     float mode = -1, fault = -1;
-    if (!readParameterValue(ParamMode, &mode) || !unchanged()
-        || !readParameterValue(ParamError, &fault) || !unchanged()
-        || mode != 0 || fault != 0)
+    auto *reply = details ? &details->reply : nullptr;
+    if (!exchangeParameter(ParamMode, nullptr, &mode, reply) || !unchanged()
+        || !exchangeParameter(ParamError, nullptr, &fault, reply) || !unchanged())
         return false;
+    if (mode != 0 || fault != 0) {
+        // Report the blocking pair to this caller only. An arming check is not a status event.
+        auto valid = [](float v) { return v >= 0 && v <= 255 && std::trunc(v) == v; };
+        if (details && valid(mode) && valid(fault)) {
+            details->mode = int(mode);
+            details->fault = int(fault);
+        }
+        return false;
+    }
     return m_deviceModeRaw == 0 && m_deviceErrorRaw == 0;
 }
 
@@ -446,14 +459,15 @@ bool DeviceSession::saveParametersToFlash()
     return false;
 }
 
-bool DeviceSession::writeModeCommand(int mode, float *confirmedMode)
+bool DeviceSession::writeModeCommand(int mode, float *confirmedMode, Reply *reply)
 {
     if (m_firmwareTransferActive) {
+        if (reply) *reply = Reply::SendFailed;
         return false;
     }
     float responseValue = 0.0f;
     const quint64 eventEpochBefore = m_statusEventEpoch;
-    const bool ok = sendParameterWriteConfirmed(ParamMode, float(mode), &responseValue);
+    const bool ok = sendParameterWriteConfirmed(ParamMode, float(mode), &responseValue, reply);
     if (confirmedMode) {
         *confirmedMode = responseValue;
     }
@@ -462,7 +476,7 @@ bool DeviceSession::writeModeCommand(int mode, float *confirmedMode)
         applyDeviceStatus(int(std::lround(responseValue)), m_deviceErrorRaw);
     }
     // Save, clear-fault and zero-position commands may return the resulting idle mode.
-    return ok && (mode > 5 || responseValue == float(mode));
+    return ok && (mode > 6 || responseValue == float(mode));
 }
 
 void DeviceSession::readDeviceStatus()

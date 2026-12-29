@@ -991,13 +991,13 @@ private:
         requireAi(!run("sweep_id") && !modeWrites && !sweeps, "fault prevents sweep");
         fault = 0;
         const QStringList modes = { "current", "speed", "position", "motor_identification",
-            "encoder_calibration", "sweep_id", "sweep_iq", "sweep_speed" };
+            "encoder_calibration", "anticogging_calibration", "sweep_id", "sweep_iq", "sweep_speed" };
         for (int i = 0; i < modes.size(); ++i) {
             requireAi(run(modes[i]), "direct L2 start failed");
-            requireAi(sim.m_device.mode() == (i < 5 ? i + 1 : i == 7 ? 2 : 1), "wrong mode");
-            if (i >= 5)
-                requireAi(sim.m_sweepRunning && sweeps == i - 4, "sweep did not start");
-            auto stopped = sim.callAiTool("vl_stop_run", { { "target", i < 5 ? "motor" : "sweep" } });
+            requireAi(sim.m_device.mode() == (i < 6 ? i + 1 : i == 8 ? 2 : 1), "wrong mode");
+            if (i >= 6)
+                requireAi(sim.m_sweepRunning && sweeps == i - 5, "sweep did not start");
+            auto stopped = sim.callAiTool("vl_stop_run", { { "target", i < 6 ? "motor" : "sweep" } });
             requireAi(!stopped.contains("error"), "stop failed");
             pump(75);
             requireAi(!sim.m_sweepRunning && sim.m_device.mode() == 0, "not stopped");

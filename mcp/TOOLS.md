@@ -13,7 +13,7 @@
 | L0 | vl_get_bode | points? 布尔值，读取已有结果。 |
 | L0 | vl_report_diagnosis | summary、evidence?、agent?、model?，回传本轮操作结果或诊断。身份未知则省略。 |
 | L1 | vl_navigate | page 为 firmware、parameters、debug、analysis 或 settings，tab?。 |
-| L1 | vl_set_debug_tab | tab 为五个调试模式之一，仅切页。 |
+| L1 | vl_set_debug_tab | tab 为六个调试模式之一，仅切页。 |
 | L1 | vl_focus_parameter | id，定位编辑器。 |
 | L1 | vl_set_ai_panel | open 布尔值，展开或收起助手。 |
 | L1 | vl_configure_channels | action 为 add、remove 或 replace，channels 为物理 key 数组。 |
@@ -38,6 +38,7 @@
 | position | Pos Ref, Pos Zero Point, Speed Kp, Speed Ki, Pos Kp, Pos Kd, Pos Acc, Pos Dec, Current Output Limit, Speed Output Limit |
 | motor_identification | Calib Current, Max Calib Duty |
 | encoder_calibration | Calib Current |
+| anticogging_calibration | Calib Current, Speed Kp, Speed Ki |
 | sweep_id | Id Ref dc, Id Ref sin, Current Start Freq, Current End Freq, Current Points, Current Settle Periods, Current Integ Periods |
 | sweep_iq | Iq Ref dc, Iq Ref sin, Current Start Freq, Current End Freq, Current Points, Current Settle Periods, Current Integ Periods |
 | sweep_speed | Speed Ref dc, Speed Ref sin, Speed Start Freq, Speed End Freq, Speed Points, Speed Settle Periods, Speed Integ Periods |

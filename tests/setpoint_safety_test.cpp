@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "styledmessagedialog.h"
+#include "testport.h"
 
 #include <QApplication>
 #include <QDoubleValidator>
@@ -44,6 +45,96 @@ void sendMouse(QWidget *target, QEvent::Type type, const QPoint &localPos)
 
 class SetpointSafetyTest
 {
+    static void startWarnings()
+    {
+        TestPort port;
+        MainWindow w(nullptr, &port);
+        w.preloadDeferredPages();
+        w.setMode(2);
+        w.updateSerialState(true);
+        w.syncParameterUiValueByKey("External encoder enable", 1);
+        w.syncParameterUiValueByKey("Sensorless enable", 0);
+        int starts = 0, stops = 0, readsAfterStop = 0;
+        int rejectId = 0, startStatus = 8, stopStatus = 0;
+        int eventFault = 0, pollFault = 0, delayedFault = 0;
+        port.respond = [&](const QByteArray &frame) {
+            const auto seq = quint8(frame[4]);
+            const auto id = quint8(frame[8]) | (quint16(quint8(frame[9])) << 8);
+            if (quint8(frame[6]) == OpParamReadOne) {
+                if (id == 0x4c && stops) ++readsAfterStop;
+                const int fault = stops ? delayedFault : pollFault;
+                port.receive(param(OpParamReadOneResp, seq, id, id == 0x4c ? fault : 0));
+            } else if (quint8(frame[6]) == OpParamWriteOne) {
+                if (id != 0) {
+                    port.receive(reply(FrameTypeParam, OpParamWriteOneResp, seq, frame.mid(8, 6),
+                                       id == rejectId ? 6 : 0));
+                } else if (frame == buildWriteParamFrame(0, 0, seq, true)) {
+                    ++stops;
+                    port.receive(param(OpParamWriteOneResp, seq, 0, 0, stopStatus));
+                } else {
+                    ++starts;
+                    if (eventFault)
+                        port.receive(buildFrame(FrameTypeEvent, OpStatusEvent,
+                                               QByteArray(1, '\0') + char(eventFault), false, 0));
+                    if (startStatus >= 0)
+                        port.receive(param(OpParamWriteOneResp, seq, 0, 0, startStatus));
+                }
+            }
+        };
+        auto attempt = [&] {
+            starts = stops = readsAfterStop = 0;
+            w.m_device.applyDeviceStatus(0, 0);
+            QString text;
+            QTimer dismiss;
+            QObject::connect(&dismiss, &QTimer::timeout, &w, [&] {
+                if (auto *modal = QApplication::activeModalWidget()) {
+                    for (auto *label : modal->findChildren<QLabel *>()) {
+                        text += label->text();
+                        if (label->wordWrap())
+                            require(label->height() >= label->heightForWidth(label->width()), "clipped warning");
+                    }
+                    modal->close();
+                }
+            });
+            dismiss.start(10);
+            w.m_debugRunButton->click();
+            require(!text.isEmpty(), "failed start must display a warning");
+            return text;
+        };
+        pollFault = 2;
+        require(attempt().contains("编码器错误") && !starts && !stops, "fresh preflight fault");
+        pollFault = 0;
+        rejectId = 0x010a;
+        auto text = attempt();
+        require(text.contains("外接编码器") && text.contains("超出") && !starts, "flag rejection");
+        rejectId = 0x0128;
+        text = attempt();
+        require(text.contains("Current Bandwidth") && text.contains("超出") && !starts, "mode parameter rejection");
+        rejectId = 0;
+        eventFault = 10;
+        text = attempt();
+        require(text.contains("欠压") && text.contains("已确认停机") && starts == 1 && stops == 1,
+                "fault event overrides busy reply");
+        eventFault = 0;
+        delayedFault = 8;
+        text = attempt();
+        require(text.contains("过流") && !text.contains("设备忙") && readsAfterStop == 1, "late fault code");
+        delayedFault = 0;
+        startStatus = 7;
+        text = attempt();
+        require(text.contains("主编码器") && starts == 1 && stops == 1 && readsAfterStop == 1,
+                "write denial and diagnostic order");
+        startStatus = 8;
+        stopStatus = 8;
+        text = attempt();
+        require(text.contains("设备忙") && text.contains("未确认停机") && !readsAfterStop,
+                "stop failure must remain visible");
+        stopStatus = 0;
+        startStatus = -1;
+        text = attempt();
+        require(text.contains("未收到有效应答") && starts == 1 && stops == 1, "lost ACK, no retry");
+    }
+
 public:
     static void run()
     {
@@ -104,7 +195,7 @@ public:
         };
         checkRange(-3, 3);
         setRange(-8, 12);
-        checkRange(-5, 5);
+        checkRange(-3, 3);
         setRange(-1.25, 2);
         checkRange(-1.25, 2);
         setRef(QStringLiteral("current ref"), -1.25);
@@ -114,8 +205,9 @@ public:
         speedTab->click();
         checkRange(-10, 10);
         setRef(QStringLiteral("speed output limit"), 80);
+        setRange(-20, 45);
         setRange(-91, 85);
-        checkRange(-80, 80);
+        checkRange(-20, 45);
         setRef(QStringLiteral("speed ref"), 74);
         require(closeVal(readRef(QStringLiteral("speed ref")), 74), "Speed above old fixed range");
         setRef(QStringLiteral("speed output limit"), 0);
@@ -400,6 +492,66 @@ public:
                                               QStringLiteral("启用q轴扫频，请确保电机已锁轴")),
                 "Case 13: clicking Cancel must return false");
 
+        // Case 14: Pre-calibration confirmation prompts and Sensorless <-> Anticogging mutual exclusion
+        require(window.calibrationStartConfirmPrompt(0).isEmpty() &&
+                window.calibrationStartConfirmPrompt(1).isEmpty() &&
+                window.calibrationStartConfirmPrompt(2).isEmpty(),
+                "Case 14: closed-loop running modes must not show calibration start prompt");
+        require(window.calibrationStartConfirmPrompt(3).contains(QStringLiteral("空载")),
+                "Case 14: Motor Identification prompt must state no-load prerequisite");
+        require(window.calibrationStartConfirmPrompt(4).contains(QStringLiteral("编码器")),
+                "Case 14: Encoder Calibration prompt must state encoder prerequisite");
+        const auto anticogPrompt = window.calibrationStartConfirmPrompt(5);
+        require(anticogPrompt.contains(QStringLiteral("空载")) &&
+                anticogPrompt.contains(QStringLiteral("编码器校准")) &&
+                anticogPrompt.contains(QStringLiteral("Calib Current")) &&
+                anticogPrompt.contains(QStringLiteral("仅按")) && anticogPrompt.contains("正反转"),
+                "Case 14: Anticogging Calibration prompt must state prerequisites");
+        QTimer::singleShot(10, [&] {
+            auto *modal = QApplication::activeModalWidget();
+            require(modal, "missing calibration confirmation");
+            auto *ok = modal->findChild<QPushButton *>("styledMessageOkButton");
+            for (auto *label : modal->findChildren<QLabel *>()) {
+                if (!label->text().contains("Calib Current")) continue;
+                require(ok && label->height() >= label->heightForWidth(label->width())
+                        && label->geometry().bottom() < ok->geometry().top(), "clipped calibration prompt");
+                modal->close();
+                return;
+            }
+            require(false, "missing calibration text");
+        });
+        StyledMessageDialog::confirm(&window, "安全提示", anticogPrompt);
+
+        window.syncParameterUiValueByKey(QStringLiteral("Sensorless enable"), 1.0);
+        window.syncParameterUiValueByKey(QStringLiteral("Anticogging enable"), 0.0);
+        QTimer::singleShot(10, [&]() {
+            if (QWidget *modal = QApplication::activeModalWidget()) {
+                modal->close();
+            }
+        });
+        require(window.checkAndHandleSensorlessMtpaConflict(QStringLiteral("Anticogging enable"), 1.0, nullptr),
+                "Case 14: enabling Anticogging while Sensorless is enabled must report conflict");
+        double anticogVal = -1.0;
+        require(window.readParameterUiValueByKey(QStringLiteral("Anticogging enable"), &anticogVal) &&
+                anticogVal < 0.5,
+                "Case 14: Anticogging must remain disabled after conflict");
+
+        window.syncParameterUiValueByKey(QStringLiteral("Sensorless enable"), 0.0);
+        window.syncParameterUiValueByKey(QStringLiteral("Anticogging enable"), 1.0);
+        QTimer::singleShot(10, [&]() {
+            if (QWidget *modal = QApplication::activeModalWidget()) {
+                modal->close();
+            }
+        });
+        require(window.checkAndHandleSensorlessMtpaConflict(QStringLiteral("Sensorless enable"), 1.0, nullptr),
+                "Case 14: enabling Sensorless while Anticogging is enabled must report conflict");
+        double sensorlessVal = -1.0;
+        require(window.readParameterUiValueByKey(QStringLiteral("Sensorless enable"), &sensorlessVal) &&
+                sensorlessVal < 0.5,
+                "Case 14: Sensorless must remain disabled after conflict");
+        window.syncParameterUiValueByKey(QStringLiteral("Anticogging enable"), 0.0);
+
+        startWarnings();
         std::printf("All SetpointSafetyTest checks passed.\n");
     }
 };

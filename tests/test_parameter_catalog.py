@@ -68,6 +68,10 @@ class FirmwareCatalogTest(unittest.TestCase):
         self.assertEqual(entries["MotorControl.fw_max_current"]["id"], 0x0152)
         self.assertEqual(entries["MotorControl.fw_margin"]["id"], 0x0136)
         self.assertEqual(entries["MotorControl.fw_bw"]["id"], 0x0138)
+        self.assertEqual(entries["MotorControl.isUseAnticogging"]["id"], 0x0155)
+        self.assertTrue(entries["MotorControl.isUseAnticogging"]["editable"])
+        self.assertEqual(entries["AntiCogging.valid"]["id"], 0x0156)
+        self.assertFalse(entries["AntiCogging.valid"]["editable"])
 
 
 if __name__ == "__main__":

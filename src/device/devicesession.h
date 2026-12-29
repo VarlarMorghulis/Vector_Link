@@ -33,13 +33,24 @@ public:
     bool sendSweepStart(quint8 mode, quint8 flags);
     bool sendSweepStop();
     bool sendParameterWrite(quint16 paramId, float value);
-    bool sendParameterWriteConfirmed(quint16 paramId, float value, float *confirmedValue = nullptr);
+    // Nonnegative values are the firmware's VL_Status_TypeDef on the wire.
+    enum class Reply {
+        SendFailed = -2, NoResponse = -1, Ok = 0, CrcError, BadFrame, UnknownOp,
+        UnknownParam, TypeError, OutOfRange, WriteDenied, Busy, PayloadTooLong
+    };
+    bool sendParameterWriteConfirmed(quint16 paramId, float value, float *confirmedValue = nullptr,
+                                     Reply *reply = nullptr);
     bool readParameterValue(quint16 paramId, float *value);
     enum class StopResult { Confirmed, ModeUnknown, ReferencesUnknown };
-    bool confirmIdle();
+    struct IdleCheck {
+        Reply reply = Reply::SendFailed;
+        int mode = 0;
+        int fault = 0;
+    };
+    bool confirmIdle(IdleCheck *details = nullptr);
     StopResult stopForDisconnect();
     bool saveParametersToFlash();
-    bool writeModeCommand(int mode, float *confirmedMode = nullptr);
+    bool writeModeCommand(int mode, float *confirmedMode = nullptr, Reply *reply = nullptr);
 
 signals:
     void transportReset();
@@ -61,7 +72,7 @@ private:
     void handleSerialReadyRead();
     void flushDeferredSetpointZero();
     void flush();
-    bool exchangeParameter(quint16 id, const float *writeValue, float *responseValue);
+    bool exchangeParameter(quint16 id, const float *writeValue, float *responseValue, Reply *status = nullptr);
     bool waitForParameterResponse(quint8 seq, quint8 expectedOp, quint16 paramId, ParamResponse &reply);
     void processSerialRxBuffer();
     bool sendStatusReadRequest();

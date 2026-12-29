@@ -94,7 +94,9 @@ void safetyChecks()
     check(!device.confirmIdle(), "running motor");
     mode = 0;
     fault = 1;
-    check(!device.confirmIdle(), "active fault");
+    DeviceSession::IdleCheck details;
+    check(!device.confirmIdle(&details) && details.fault == 1 && device.error() == 0,
+          "preflight fault must be reported without replacing the event cache");
     fault = 0;
     change = true;
     check(!device.confirmIdle() && device.error() == 4, "event during arming");

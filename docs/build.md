@@ -6,6 +6,8 @@
 
 用 Qt Creator 打开仓库根目录的 `CMakeLists.txt`，选择 Desktop Qt 6 MinGW 64-bit Kit，构建并运行 `Vector_Link`。无需连接驱动器，选择「离线演示」即可试用。
 
+项目树中只有 `Vector_Link` 是主程序。`VectorLinkCore` 包含设备通信和数据处理，`VectorLinkUI` 包含界面及资源，`QCustomPlot` 提供绘图功能。构建主程序时 CMake 会自动构建这些依赖。
+
 ## 用 PowerShell 编译
 
 从仓库根目录执行。下面假定 Qt 安装在 `C:\Qt`，请将前两行换成本机目录。若已在 Qt 命令行环境中，可直接检查工具路径。

@@ -95,17 +95,19 @@ FIRMWARE_PROTOCOL_IDS = {
     "ANALYSIS_SPEED_POINTS": 0x014F,
     "ANALYSIS_SPEED_SETTLE": 0x0150,
     "ANALYSIS_SPEED_INTEG": 0x0151,
+    "MOTOR_CONTROL_IS_USE_ANTICOGGING": 0x0155,
+    "ANTICOGGING_VALID": 0x0156,
 }
 
 
 # USB PARAM ID -> (even CAN parameter ID, three ASCII characters for UART).
-# Keep legacy CAN pairs 0x8E..0x93 free. Sweep settings use USB only.
+# Keep legacy CAN pairs 0x90..0x93 free. Sweep and calibration status settings use USB only.
 BUS_ADDRESSES = {
     0x0100: (0x08, "pol"),  # pol
-    0x0101: (0x84, "mrs"),  # Rs
-    0x0102: (0x86, "mld"),  # Ld
-    0x0103: (0x88, "mlq"),  # Lq
-    0x0104: (0x8A, "mfx"),  # Flux
+    0x0101: (0x86, "mrs"),  # Rs
+    0x0102: (0x88, "mld"),  # Ld
+    0x0103: (0x8A, "mlq"),  # Lq
+    0x0104: (0x8C, "mfx"),  # Flux
     0x0105: (0x0A, "e1e"),  # enc1_enable
     0x0106: (0x0C, "e1t"),  # enc1_type
     0x0107: (0x0E, "e1b"),  # enc1_spi
@@ -132,32 +134,33 @@ BUS_ADDRESSES = {
     0x011F: (0x40, "cbr"),  # can_br
     0x0120: (0x42, "chb"),  # can_hb
     0x0121: (0x44, "dqe"),  # dq_decouple
-    0x0122: (0x46, "mtp"),  # mtpa_fw
-    0x0124: (0x4E, "idp"),  # id_kp
-    0x0125: (0x50, "idi"),  # id_ki
-    0x0126: (0x52, "iqp"),  # iq_kp
-    0x0127: (0x54, "iqi"),  # iq_ki
-    0x0128: (0x56, "cbw"),  # current_bw
+    0x0155: (0x46, "acg"),  # anticogging
+    0x0122: (0x48, "mtp"),  # mtpa_fw
+    0x0124: (0x50, "idp"),  # id_kp
+    0x0125: (0x52, "idi"),  # id_ki
+    0x0126: (0x54, "iqp"),  # iq_kp
+    0x0127: (0x56, "iqi"),  # iq_ki
+    0x0128: (0x58, "cbw"),  # current_bw
     0x0129: (0x04, "s_s"),  # spd_set
-    0x012A: (0x58, "s_p"),  # spd_kp
-    0x012B: (0x5A, "s_i"),  # spd_ki
-    0x012C: (0x5C, "ren"),  # ramp_en
-    0x012D: (0x5E, "sac"),  # spd_acc
-    0x012E: (0x60, "sde"),  # spd_dec
+    0x012A: (0x5A, "s_p"),  # spd_kp
+    0x012B: (0x5C, "s_i"),  # spd_ki
+    0x012C: (0x5E, "ren"),  # ramp_en
+    0x012D: (0x60, "sac"),  # spd_acc
+    0x012E: (0x62, "sde"),  # spd_dec
     0x012F: (0x06, "p_s"),  # pos_set
-    0x0130: (0x62, "pzp"),  # pos_zero
-    0x0131: (0x64, "p_p"),  # pos_kp
-    0x0132: (0x66, "p_d"),  # pos_kd
-    0x0133: (0x68, "pac"),  # pos_acc
-    0x0134: (0x6A, "pde"),  # pos_dec
+    0x0130: (0x64, "pzp"),  # pos_zero
+    0x0131: (0x66, "p_p"),  # pos_kp
+    0x0132: (0x68, "p_d"),  # pos_kd
+    0x0133: (0x6A, "pac"),  # pos_acc
+    0x0134: (0x6C, "pde"),  # pos_dec
     0x0135: (0x02, "i_s"),  # i_set
-    0x0136: (0x4A, "fvm"),  # fw_margin
-    0x0138: (0x4C, "fwb"),  # fw_bw
+    0x0136: (0x4C, "fvm"),  # fw_margin
+    0x0138: (0x4E, "fwb"),  # fw_bw
     0x013D: (0x20, "ifs"),  # if_speed
     0x013E: (0x22, "ifl"),  # if_lock
     0x013F: (0x24, "ifr"),  # if_ramp
     0x0143: (0x26, "ifh"),  # if_redrag
-    0x0152: (0x48, "fwi"),  # fw_max_current
+    0x0152: (0x4A, "fwi"),  # fw_max_current
 }
 
 
@@ -252,7 +255,9 @@ def load_catalog(workbook: Path):
             "MotorControl.speed_output_limit": 0x011B, "MotorLimit.max_speed": 0x011C,
             "MotorLimit.max_temp": 0x011D, "CANMsg.node_id": 0x011E,
             "CANMsg.baudrate": 0x011F, "MotorLimit.can_hb_timeout": 0x0120,
-            "MotorControl.isUseCurrentDecoupling": 0x0121, "MotorControl.isUseMTPA_FW": 0x0122,
+            "MotorControl.isUseCurrentDecoupling": 0x0121,
+            "MotorControl.isUseAnticogging": 0x0155,
+            "MotorControl.isUseMTPA_FW": 0x0122,
             "MotorControl.fw_max_current": 0x0152, "MotorControl.fw_margin": 0x0136,
             "MotorControl.fw_bw": 0x0138,
             "MotorControl.iqRef": 0x0123, "MotorControl.is_ref": 0x0135,
@@ -267,6 +272,7 @@ def load_catalog(workbook: Path):
             "MotorControl.pos_Dec": 0x0134, "MotorControl.sl_if_speed": 0x013D,
             "MotorControl.sl_if_lock": 0x013E, "MotorControl.sl_if_ramp": 0x013F,
             "MotorControl.sl_redrag_hyst": 0x0143,
+            "AntiCogging.valid": 0x0156,
             "MotorControl.speed_PI_rate": 0x8030,
             "上位机计算（Current fc）": 0x803C,
             "上位机选择（SWEEP_MODE_CURRENT_ID / SWEEP_MODE_CURRENT）": 0x803D,

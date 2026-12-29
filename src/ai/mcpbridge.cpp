@@ -82,14 +82,15 @@ QJsonArray McpServer::catalog()
         { "page" });
     add("set_debug_tab", "Select a debug tab only. Does not start a motor.",
         { { "tab",
-            options({ "current", "speed", "position", "motor_identification", "encoder_calibration" }) } },
+            options({ "current", "speed", "position", "motor_identification", "encoder_calibration",
+                "anticogging_calibration" }) } },
         { "tab" });
     add("request_run",
         "Explicit user requests only. Start with current UI settings without a confirmation dialog. "
         "The motor may move. Never retry automatically.",
         { { "mode",
             options({ "current", "speed", "position", "motor_identification", "encoder_calibration",
-                "sweep_id", "sweep_iq", "sweep_speed" }) } },
+                "anticogging_calibration", "sweep_id", "sweep_iq", "sweep_speed" }) } },
         { "mode" });
     const auto modeList = options(QJsonArray::fromStringList(ModeFields::modes()));
     add("get_mode_fields",

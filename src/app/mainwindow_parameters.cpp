@@ -174,6 +174,9 @@ void MainWindow::syncCalibrationResultsForMode(int completedMode)
             syncParameterFromDevice(0x010D, QStringLiteral("External direction"));
             syncParameterFromDevice(0x010E, QStringLiteral("External offset"));
         }
+        syncParameterFromDevice(0x0156, QStringLiteral("anticogging map valid"));
+    } else if (completedMode == 6) {
+        syncParameterFromDevice(0x0156, QStringLiteral("anticogging map valid"));
     }
 }
 
@@ -246,26 +249,48 @@ bool MainWindow::checkAndHandleSensorlessMtpaConflict(const QString &changedKey,
     const QString normalized = changedKey.trimmed();
     const QString sensorlessKey = QStringLiteral("Sensorless enable");
     const QString mtpaKey = QStringLiteral("MTPA/Field Weakening enable");
-    if (requestedValue < 0.5 || (normalized != sensorlessKey && normalized != mtpaKey)) {
+    const QString anticogKey = QStringLiteral("Anticogging enable");
+    if (requestedValue < 0.5 ||
+        (normalized != sensorlessKey && normalized != mtpaKey && normalized != anticogKey)) {
         return false;
     }
 
     ensureParameterPanelCreated();
-    const QString otherKey = (normalized == sensorlessKey) ? mtpaKey : sensorlessKey;
-    double otherValue = 0.0;
-    if (!readParameterUiValueByKey(otherKey, &otherValue) || otherValue < 0.5) {
+    if (normalized == mtpaKey || normalized == anticogKey) {
+        double sensorlessVal = 0.0;
+        if (!readParameterUiValueByKey(sensorlessKey, &sensorlessVal) || sensorlessVal < 0.5) {
+            return false;
+        }
+        syncParameterUiValueByKey(normalized, 0.0);
+        const QString label = (normalized == mtpaKey)
+                                  ? QStringLiteral("MTPA/FW Enable")
+                                  : QStringLiteral("Anticogging Enable");
+        StyledMessageDialog::warning(
+            dialogParent ? dialogParent : this,
+            QStringLiteral("\u53c2\u6570\u51b2\u7a81"),
+            QStringLiteral("%1 \u4e0e Sensorless Enable \u65e0\u6cd5\u540c\u65f6\u4f7f\u80fd\uff0c\u5df2\u5c06 %1 \u5f3a\u5236\u8bbe\u4e3a\u5931\u80fd\u72b6\u6001\u3002")
+                .arg(label));
+        return true;
+    }
+
+    double mtpaVal = 0.0;
+    double anticogVal = 0.0;
+    const bool mtpaOn = readParameterUiValueByKey(mtpaKey, &mtpaVal) && mtpaVal >= 0.5;
+    const bool anticogOn = readParameterUiValueByKey(anticogKey, &anticogVal) && anticogVal >= 0.5;
+    if (!mtpaOn && !anticogOn) {
         return false;
     }
 
-    syncParameterUiValueByKey(normalized, 0.0);
-    const QString revertedLabel = (normalized == sensorlessKey)
-                                      ? QStringLiteral("Sensorless Enable")
-                                      : QStringLiteral("MTPA/FW Enable");
+    syncParameterUiValueByKey(sensorlessKey, 0.0);
+    const QString conflictLabel = (mtpaOn && anticogOn)
+                                      ? QStringLiteral("Anticogging Enable\u3001MTPA/FW Enable")
+                                      : mtpaOn ? QStringLiteral("MTPA/FW Enable")
+                                               : QStringLiteral("Anticogging Enable");
     StyledMessageDialog::warning(
         dialogParent ? dialogParent : this,
         QStringLiteral("\u53c2\u6570\u51b2\u7a81"),
-        QStringLiteral("MTPA/FW Enable \u4e0e Sensorless Enable \u65e0\u6cd5\u540c\u65f6\u4f7f\u80fd\uff0c\u5df2\u5c06 %1 \u5f3a\u5236\u8bbe\u4e3a\u5931\u80fd\u72b6\u6001\u3002")
-            .arg(revertedLabel));
+        QStringLiteral("%1 \u4e0e Sensorless Enable \u65e0\u6cd5\u540c\u65f6\u4f7f\u80fd\uff0c\u5df2\u5c06 Sensorless Enable \u5f3a\u5236\u8bbe\u4e3a\u5931\u80fd\u72b6\u6001\u3002")
+            .arg(conflictLabel));
     return true;
 }
 
@@ -273,24 +298,41 @@ void MainWindow::enforceSensorlessMtpaExclusivityAfterLoad(QWidget *dialogParent
 {
     const QString sensorlessKey = QStringLiteral("Sensorless enable");
     const QString mtpaKey = QStringLiteral("MTPA/Field Weakening enable");
+    const QString anticogKey = QStringLiteral("Anticogging enable");
     double sensorlessVal = 0.0;
     double mtpaVal = 0.0;
-    if (!readParameterUiValueByKey(sensorlessKey, &sensorlessVal) ||
-        !readParameterUiValueByKey(mtpaKey, &mtpaVal) ||
-        sensorlessVal < 0.5 ||
-        mtpaVal < 0.5) {
+    double anticogVal = 0.0;
+    if (!readParameterUiValueByKey(sensorlessKey, &sensorlessVal) || sensorlessVal < 0.5) {
+        return;
+    }
+    const bool mtpaOn = readParameterUiValueByKey(mtpaKey, &mtpaVal) && mtpaVal >= 0.5;
+    const bool anticogOn = readParameterUiValueByKey(anticogKey, &anticogVal) && anticogVal >= 0.5;
+    if (!mtpaOn && !anticogOn) {
         return;
     }
 
-    syncParameterUiValueByKey(mtpaKey, 0.0);
-    if (m_device.isOpen() && !m_device.exchangeActive()) {
-        m_device.sendParameterWrite(0x0122, 0.0f);
+    if (mtpaOn) {
+        syncParameterUiValueByKey(mtpaKey, 0.0);
+        if (m_device.isOpen() && !m_device.exchangeActive()) {
+            m_device.sendParameterWrite(0x0122, 0.0f);
+        }
+    }
+    if (anticogOn) {
+        syncParameterUiValueByKey(anticogKey, 0.0);
+        if (m_device.isOpen() && !m_device.exchangeActive()) {
+            m_device.sendParameterWrite(0x0155, 0.0f);
+        }
     }
     if (isVisible()) {
+        const QString conflictLabel = (mtpaOn && anticogOn)
+                                          ? QStringLiteral("Anticogging Enable\u3001MTPA/FW Enable")
+                                          : mtpaOn ? QStringLiteral("MTPA/FW Enable")
+                                                   : QStringLiteral("Anticogging Enable");
         StyledMessageDialog::warning(
             dialogParent ? dialogParent : this,
             QStringLiteral("\u53c2\u6570\u51b2\u7a81"),
-            QStringLiteral("MTPA/FW Enable \u4e0e Sensorless Enable \u65e0\u6cd5\u540c\u65f6\u4f7f\u80fd\uff0c\u5df2\u5c06 MTPA/FW Enable \u5f3a\u5236\u8bbe\u4e3a\u5931\u80fd\u72b6\u6001\u3002"));
+            QStringLiteral("%1 \u4e0e Sensorless Enable \u65e0\u6cd5\u540c\u65f6\u4f7f\u80fd\uff0c\u5df2\u5c06 %1 \u5f3a\u5236\u8bbe\u4e3a\u5931\u80fd\u72b6\u6001\u3002")
+                .arg(conflictLabel));
     }
 }
 
@@ -377,11 +419,27 @@ void MainWindow::downloadAllParameters()
                 defaults.insert(it.key(), float(value));
         }
     }
+    // Save buttons can be clicked while an editor still has focus. Validate the
+    // entire batch before changing flags or sending the first parameter.
+    QMap<quint16, float> pending;
+    for (const auto &binding : std::as_const(m_parameterBindings)) {
+        if (!binding.writable || !binding.readUiValue)
+            continue;
+        double value;
+        if (!binding.readUiValue(&value)) {
+            setParameterActionButtonsEnabled(true);
+            StyledMessageDialog::warning(this, tr("参数无效"), tr("请检查各项参数的数值和允许范围。"));
+            return;
+        }
+        pending.insert(binding.paramId, float(value));
+    }
     {
         double sensorlessVal = 0.0;
         double mtpaVal = 0.0;
+        double anticogVal = 0.0;
         readParameterUiValueByKey(QStringLiteral("Sensorless enable"), &sensorlessVal);
         readParameterUiValueByKey(QStringLiteral("MTPA/Field Weakening enable"), &mtpaVal);
+        readParameterUiValueByKey(QStringLiteral("Anticogging enable"), &anticogVal);
         float confirmed = 0.0f;
         if (sensorlessVal < 0.5) {
             m_device.sendParameterWriteConfirmed(0x010F, 0.0f, &confirmed);
@@ -389,21 +447,17 @@ void MainWindow::downloadAllParameters()
         if (mtpaVal < 0.5) {
             m_device.sendParameterWriteConfirmed(0x0122, 0.0f, &confirmed);
         }
+        if (anticogVal < 0.5) {
+            m_device.sendParameterWriteConfirmed(0x0155, 0.0f, &confirmed);
+        }
     }
     for (const auto &binding : std::as_const(m_parameterBindings)) {
         if (!binding.writable || !binding.readUiValue) {
             continue;
         }
 
-        double uiValue = 0.0;
-        if (!binding.readUiValue(&uiValue)) {
-            setParameterActionButtonsEnabled(true);
-            StyledMessageDialog::warning(this, QString::fromUtf8("参数内容不完整"), QString::fromUtf8("请检查参数内容后重试。"));
-            return;
-        }
-
         float confirmedValue = 0.0f;
-        if (!m_device.sendParameterWriteConfirmed(binding.paramId, float(uiValue), &confirmedValue)) {
+        if (!m_device.sendParameterWriteConfirmed(binding.paramId, pending.value(binding.paramId), &confirmedValue)) {
             setParameterActionButtonsEnabled(true);
             StyledMessageDialog::warning(this, QString::fromUtf8("参数更新失败"), QString::fromUtf8("参数更新失败，请检查设备连接后重试。"));
             return;
@@ -511,6 +565,11 @@ bool MainWindow::readDeviceParameters(bool onConnect)
             if (values.contains(it.key()))
                 syncParameterUiValueByKey(it->key, values.value(it.key()));
         }
+        float mapValid = 0.0f;
+        if (m_device.available() && generation == m_device.generation() &&
+            m_device.readParameterValue(0x0156, &mapValid) && std::isfinite(mapValid)) {
+            syncParameterUiValueByKey(QStringLiteral("anticogging map valid"), mapValid);
+        }
         m_defaultsPendingSave = false;
     }
     setParameterActionButtonsEnabled(true);
@@ -529,7 +588,6 @@ QWidget *MainWindow::createParameterPanel()
         double maximum = 0.0;
         double step = 0.0;
         int decimals = 0;
-        bool hasRange = false;
         bool allowZero = false;
         int paramId = -1;
         QString comment;
@@ -617,12 +675,11 @@ QWidget *MainWindow::createParameterPanel()
     };
 
     auto rangeDescription = [formatValue](const NumericRow &spec) {
-        if (!spec.hasRange) {
-            return QString();
-        }
         const QString minimum = formatValue(spec.minimum, spec.decimals);
-        const QString maximum = formatValue(spec.maximum, spec.decimals);
         const QString unit = spec.unit.isEmpty() ? QString() : QStringLiteral(" ") + spec.unit;
+        if (!std::isfinite(spec.maximum))
+            return QStringLiteral("≥ ") + minimum + unit;
+        const QString maximum = formatValue(spec.maximum, spec.decimals);
         if (spec.allowZero) {
             return QStringLiteral("0 \u6216 ") + minimum + QStringLiteral(" - ") + maximum + unit;
         }
@@ -810,7 +867,7 @@ QWidget *MainWindow::createParameterPanel()
         bool initialOk = false;
         const double initialValue = spec.value.toDouble(&initialOk);
         const QString initialText = initialOk ? formatValue(initialValue, spec.decimals) : spec.value;
-        auto *input = new QLineEdit(initialText, inputFrame);
+        auto *input = new NumericInput::Editor(initialText, inputFrame);
         input->setObjectName("paramEditInput");
         input->setProperty("editable", spec.editable);
         input->setFrame(false);
@@ -819,16 +876,10 @@ QWidget *MainWindow::createParameterPanel()
         input->setReadOnly(!spec.editable);
         input->setFocusPolicy(spec.editable ? Qt::StrongFocus : Qt::NoFocus);
         input->setCursor(spec.editable ? Qt::IBeamCursor : Qt::ArrowCursor);
-        if (spec.hasRange) {
-            auto *validator = new QDoubleValidator(input);
-            validator->setDecimals(spec.decimals);
-            validator->setNotation(QDoubleValidator::StandardNotation);
-            input->setValidator(validator);
-        } else {
-            auto *validator = new QDoubleValidator(input);
-            validator->setNotation(QDoubleValidator::StandardNotation);
-            input->setValidator(validator);
-        }
+        auto *validator = new QDoubleValidator(input);
+        validator->setDecimals(spec.decimals);
+        validator->setNotation(QDoubleValidator::StandardNotation);
+        input->setValidator(validator);
 
         auto resizeInputToText = [input]() {
             const QString sample = input->text().isEmpty() ? QStringLiteral("0") : input->text();
@@ -836,46 +887,25 @@ QWidget *MainWindow::createParameterPanel()
             const int width = input->fontMetrics().horizontalAdvance(sample) + 8;
             input->setFixedWidth(qBound(minimumWidth, width, 140));
         };
-        auto setInputTextAndResize = [input, resizeInputToText](const QString &text) {
-            input->setText(text);
-            resizeInputToText();
-        };
         QObject::connect(input, &QLineEdit::textChanged, input, [resizeInputToText]() { resizeInputToText(); });
         QObject::connect(input, &QLineEdit::returnPressed, input, [input]() { input->clearFocus(); });
         resizeInputToText();
 
-        auto committedValue = std::make_shared<double>(initialOk ? initialValue : std::numeric_limits<double>::quiet_NaN());
-        auto applyValueToUi = [input, spec, formatValue, committedValue, setInputTextAndResize](double value) {
+        auto applyValueToUi = [input, spec, formatValue, resizeInputToText](double value) {
             const QSignalBlocker blocker(input);
-            if (std::isnan(value)) {
-                setInputTextAndResize(QString());
-                *committedValue = std::numeric_limits<double>::quiet_NaN();
-            } else {
-                setInputTextAndResize(formatValue(value, spec.decimals));
-                *committedValue = value;
-            }
+            input->acceptText(std::isfinite(value) ? formatValue(value, spec.decimals) : QString());
+            resizeInputToText();
             input->clearFocus();
         };
         auto readCurrentUiValue = [input, spec](double *value) {
-            if (value == nullptr) {
-                return false;
-            }
-
             bool ok = false;
-            double parsedValue = input->text().toDouble(&ok);
-            if (!ok) {
+            const double parsed = input->text().toDouble(&ok);
+            if (!value || !ok || !std::isfinite(float(parsed)) || !input->hasAcceptableInput())
                 return false;
-            }
-
-            if (spec.hasRange) {
-                if (spec.allowZero && parsedValue == 0.0) {
-                    *value = 0.0;
-                    return true;
-                }
-                parsedValue = qBound(spec.minimum, parsedValue, spec.maximum);
-            }
-
-            *value = parsedValue;
+            if (!(spec.allowZero && parsed == 0.0)
+                && (parsed < spec.minimum || parsed > spec.maximum))
+                return false;
+            *value = parsed;
             return true;
         };
 
@@ -916,50 +946,22 @@ QWidget *MainWindow::createParameterPanel()
         buttonLayout->addWidget(downButton);
         inputLayout->addWidget(buttonColumn, 0, Qt::AlignVCenter);
 
-        auto normalizeAndCommit = [this, input, editor, spec, formatValue, committedValue, setInputTextAndResize]() {
-            bool ok = false;
-            double value = input->text().toDouble(&ok);
-            if (!ok) {
+        auto normalizeAndCommit = [this, input, editor, spec, formatValue, rangeDescription, readCurrentUiValue]() {
+            double value;
+            if (!readCurrentUiValue(&value)) {
+                input->restore();
+                StyledMessageDialog::warning(input, QStringLiteral("参数超出范围"),
+                    QStringLiteral("%1\n允许范围：%2\n已恢复上一次有效值。").arg(spec.name, rangeDescription(spec)));
                 return;
             }
 
-            if (spec.hasRange) {
-                if (spec.allowZero && value == 0.0) {
-                    setInputTextAndResize(QStringLiteral("0"));
-                    value = 0.0;
-                } else if (value < spec.minimum || value > spec.maximum) {
-                    const QString detail = QStringLiteral("允许范围：%1 - %2%3")
-                                                .arg(formatValue(spec.minimum, spec.decimals))
-                                                .arg(formatValue(spec.maximum, spec.decimals))
-                                                .arg(spec.unit.isEmpty() ? QString() : QStringLiteral(" ") + spec.unit);
-                    StyledMessageDialog::warning(input,
-                                                 QStringLiteral("参数超出范围"),
-                                                 QStringLiteral("%1\n请输入范围内的数值。\n%2").arg(spec.name, detail));
-                    if (!std::isnan(*committedValue)) {
-                        setInputTextAndResize(formatValue(*committedValue, spec.decimals));
-                    }
-                    input->setFocus();
-                    return;
-                } else {
-                    setInputTextAndResize(formatValue(value, spec.decimals));
-                }
-            } else {
-                setInputTextAndResize(formatValue(value, spec.decimals));
-            }
-
-            bool normalizedOk = false;
-            const double normalizedValue = input->text().toDouble(&normalizedOk);
-            if (!normalizedOk || spec.paramId < 0 || valuesEqual(*committedValue, normalizedValue)) {
-                if (normalizedOk) {
-                    syncParameterUiValue(spec.syncKey, editor, normalizedValue);
-                }
-                return;
-            }
-
-            syncParameterUiValue(spec.syncKey, editor, normalizedValue);
-            if (m_device.sendParameterWrite(quint16(spec.paramId), float(normalizedValue))) {
-                *committedValue = normalizedValue;
-            }
+            bool previousOk = false;
+            const double previous = input->lastValidText().toDouble(&previousOk);
+            input->acceptText(formatValue(value, spec.decimals));
+            const double normalized = input->text().toDouble();
+            syncParameterUiValue(spec.syncKey, editor, normalized);
+            if (spec.paramId >= 0 && (!previousOk || !valuesEqual(previous, normalized)))
+                m_device.sendParameterWrite(quint16(spec.paramId), float(normalized));
         };
         QObject::connect(input, &QLineEdit::editingFinished, editor, normalizeAndCommit);
 
@@ -1003,18 +1005,12 @@ QWidget *MainWindow::createParameterPanel()
         layout->addWidget(explainButton, 0, Qt::AlignVCenter);
 
         if (spec.editable && spec.step > 0.0) {
-            auto adjustValue = [input, spec, formatValue, setInputTextAndResize](int direction) {
-                bool ok = false;
-                double value = input->text().toDouble(&ok);
-                if (!ok) {
-                    value = spec.hasRange ? (spec.allowZero ? 0.0 : spec.minimum) : 0.0;
-                }
+            auto adjustValue = [input, spec, formatValue, readCurrentUiValue](int direction) {
+                double value;
+                if (!readCurrentUiValue(&value))
+                    return; // normalizeAndCommit will reject the unfinished edit.
 
                 double next = value + direction * spec.step;
-                if (!spec.hasRange) {
-                    setInputTextAndResize(formatValue(next, spec.decimals));
-                    return;
-                }
                 if (spec.allowZero) {
                     if (next <= 0.0) {
                         next = 0.0;
@@ -1026,7 +1022,7 @@ QWidget *MainWindow::createParameterPanel()
                 } else {
                     next = qBound(spec.minimum, next, spec.maximum);
                 }
-                setInputTextAndResize(formatValue(next, spec.decimals));
+                input->setText(formatValue(next, spec.decimals));
             };
 
             QObject::connect(upButton, &QPushButton::clicked, editor, [adjustValue, normalizeAndCommit]() {
@@ -1229,17 +1225,6 @@ QWidget *MainWindow::createParameterPanel()
         return editor;
     };
 
-    auto numericRow = [](const QString &name, const QString &unit, const QString &value, const QString &comment, int decimals = 0) {
-        NumericRow row;
-        row.name = name;
-        row.unit = unit;
-        row.value = value;
-        row.comment = comment;
-        row.decimals = decimals;
-        row.syncKey = name.toLower();
-        return row;
-    };
-
     auto rangedRow = [](const QString &name,
                         const QString &unit,
                         const QString &value,
@@ -1257,19 +1242,19 @@ QWidget *MainWindow::createParameterPanel()
         row.maximum = maximum;
         row.step = step;
         row.decimals = decimals;
-        row.hasRange = true;
         row.allowZero = allowZero;
         row.comment = comment;
         row.syncKey = name.toLower();
         return row;
     };
 
+    constexpr double noUpperLimit = std::numeric_limits<double>::infinity();
     pages->addWidget(makeEditorPage({
         rangedRow("Pole Pairs", "", "7", 2.0, 21.0, 1.0, 0, false, QStringLiteral("电机极对数")),
-        numericRow("Phase Resistance", "mΩ", "0", QStringLiteral("电机相电阻"), 1),
-        numericRow("D Axis Inductance", "μH", "0", QStringLiteral("电机d轴电感"), 1),
-        numericRow("Q Axis Inductance", "μH", "0", QStringLiteral("电机q轴电感"), 1),
-        numericRow("Flux", "mWb", "0", QStringLiteral("电机永磁体磁链"), 2),
+        rangedRow("Phase Resistance", "mΩ", "0", 0, noUpperLimit, 0, 1, false, QStringLiteral("电机相电阻")),
+        rangedRow("D Axis Inductance", "μH", "0", 0, noUpperLimit, 0, 1, false, QStringLiteral("电机d轴电感")),
+        rangedRow("Q Axis Inductance", "μH", "0", 0, noUpperLimit, 0, 1, false, QStringLiteral("电机q轴电感")),
+        rangedRow("Flux", "mWb", "0", 0, noUpperLimit, 0, 2, false, QStringLiteral("电机永磁体磁链")),
     }, 0x0100));
 
     auto makeEncoderGroup = [&](const QString &title, bool onBoard, QWidget *parent) {
@@ -1358,10 +1343,8 @@ QWidget *MainWindow::createParameterPanel()
                         Qt::AlignVCenter);
 
         addLabel("Offset", 4);
-        NumericRow offsetRow = numericRow("Offset",
-                                          "",
-                                          "0",
-                                          onBoard ? QStringLiteral("板载编码器偏移") : QStringLiteral("外置编码器偏移"));
+        NumericRow offsetRow = rangedRow("Offset", "", "0", -32768, 32768, 0, 0, false,
+                                         onBoard ? QStringLiteral("板载编码器偏移") : QStringLiteral("外置编码器偏移"));
         offsetRow.paramId = onBoard ? 0x0109 : 0x010E;
         offsetRow.syncKey = onBoard ? QStringLiteral("On Board offset") : QStringLiteral("External offset");
         grid->addWidget(makeNumericEditor(offsetRow, group), 4, 1, Qt::AlignVCenter);
@@ -1425,8 +1408,8 @@ QWidget *MainWindow::createParameterPanel()
     addSensorlessLabel(ifLockRow.name, 2);
     sensorlessLayout->addWidget(makeNumericEditor(ifLockRow, sensorlessEditor), 2, 1, Qt::AlignVCenter);
 
-    NumericRow ifRampRow = numericRow("IF Ramp Time", "s", "0.5", QStringLiteral("升速斜坡时间"), 1);
-    ifRampRow.step = 0.1;
+    NumericRow ifRampRow = rangedRow("IF Ramp Time", "s", "0.5", 0.01, 10.0, 0.1, 2, false,
+                                     QStringLiteral("升速斜坡时间"));
     ifRampRow.paramId = 0x013F;
     addSensorlessLabel(ifRampRow.name, 3);
     sensorlessLayout->addWidget(makeNumericEditor(ifRampRow, sensorlessEditor), 3, 1, Qt::AlignVCenter);
@@ -1442,14 +1425,14 @@ QWidget *MainWindow::createParameterPanel()
     pages->addWidget(sensorlessEditor);
 
     pages->addWidget(makeEditorPage({
-        rangedRow("Calib Current", "A", "5", 1.0, 30.0, 1.0, 1, false, QStringLiteral("辨识和校准模式下的电流")),
+        rangedRow("Calib Current", "A", "5", 1.0, 30.0, 1.0, 1, false, QStringLiteral("辨识和校准电流。抗齿槽校准直接以此值作为速度环电流上限")),
         rangedRow("Max Phase Resistance", "mΩ", "500", 200.0, 5000.0, 10.0, 1, false, QStringLiteral("最大相电阻容限")),
         rangedRow("Max Phase Inductance", "μH", "2000", 1000.0, 10000.0, 0.1, 1, false, QStringLiteral("最大相电感容限")),
         rangedRow("Max Calib Duty", "", "0.30", 0.1, 0.5, 0.01, 2, false, QStringLiteral("磁链校准中IF强拖最大占空比")),
     }, 0x0110));
 
     pages->addWidget(makeEditorPage({
-        rangedRow("Current Output Limit", "A", "5", 0.1, 40.0, 0.0, 2, false, QStringLiteral("限制电流设定值和速度环输出")),
+        rangedRow("Current Output Limit", "A", "5", 0.1, 40.0, 0.0, 2, false, QStringLiteral("限制电流设定值及速度、位置模式的速度环输出，不用于抗齿槽校准")),
         rangedRow("Max Phase Current", "A", "10", 5.0, 75.0, 1.0, 1, false, QStringLiteral("最大相电流容限")),
     }, 0x0117));
     pages->addWidget(makeEditorPage({
@@ -1532,6 +1515,19 @@ QWidget *MainWindow::createParameterPanel()
                                                   0x0121,
                                                   advancedEditor),
                            0, 1, Qt::AlignVCenter);
+    }
+    {
+        auto *name = new QLabel(QStringLiteral("Anticogging Enable"), advancedEditor);
+        name->setObjectName("paramEditLabel");
+        name->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+        topGrid->addWidget(name, 1, 0, Qt::AlignVCenter);
+        topGrid->addWidget(makeBinaryChoiceEditor(false,
+                                                  QStringLiteral("有感控制下启用抗齿槽转矩补偿。请先完成 Anticogging Calibration，确认 Map Valid 为 valid。"),
+                                                  QStringLiteral("Anticogging Enable"),
+                                                  QStringLiteral("Anticogging enable"),
+                                                  0x0155,
+                                                  advancedEditor),
+                           1, 1, Qt::AlignVCenter);
     }
     topGrid->setColumnStretch(1, 1);
     advancedLayout->addLayout(topGrid);

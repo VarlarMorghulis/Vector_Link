@@ -35,19 +35,19 @@ Vector Mini 电机驱动器的 Windows 调试工具。通过 USB 虚拟串口连
 
 电机失能后，在 **Motor** 中设置极对数，在 **Encoder** 中按接线启用 On Board 或 External，选择编码器型号和 SPI 波特率。校准后核对 Direction 和 Offset。
 
-数值输入后按回车写入，点击参数旁的向上箭头回读，点击问号查看说明。**「恢复默认参数」只更新界面**，核对后点击「保存全部参数」写入设备并保存到 Flash。
+输入数值后按回车写入。越界时恢复上一次有效值，错误值不会下发。点击参数旁的向上箭头回读，点击问号查看说明。**「恢复默认参数」只更新界面**，核对后点击「保存全部参数」写入设备并保存到 Flash。
 
 <details>
-<summary>查看编码器、MTPA 和弱磁设置</summary>
+<summary>查看编码器、抗齿槽补偿、MTPA 和弱磁设置</summary>
 
 <p align="center">
   <img src="./docs/images/encoder.png" alt="板载与外接编码器设置" width="470" />
 </p>
 
-无感控制与 MTPA/弱磁控制不能同时启用。在 Advanced 中启用 MTPA/Field Weakening 后，若只需 MTPA，将 FW Max Current 设为 0。
+无感控制与抗齿槽转矩补偿（Anticogging Enable）、MTPA/弱磁控制均不能同时启用。在 Advanced 中启用 MTPA/Field Weakening 后，若只需 MTPA，将 FW Max Current 设为 0。
 
 <p align="center">
-  <img src="./docs/images/advanced.png" alt="MTPA 及弱磁设置" width="420" />
+  <img src="./docs/images/advanced.png" alt="抗齿槽补偿、MTPA 及弱磁设置" width="420" />
 </p>
 
 </details>
@@ -57,20 +57,26 @@ Vector Mini 电机驱动器的 Windows 调试工具。通过 USB 虚拟串口连
 用标签栏两端的箭头切换模式。控制区下方的三角形按钮启动电机，方形按钮停止电机。实机辨识、校准和试运行前，确认负载和行程允许电机动作。
 
 <details>
-<summary>电机辨识与编码器校准</summary>
+<summary>电机辨识、编码器校准与抗齿槽校准</summary>
 
 1. 在 Motor Identification 中设置 Calib Current 和 Max Calib Duty，保持电机**空载**并启动辨识。电机释放后核对极对数、相电阻、d/q 轴电感和磁链。
 2. 关闭 Sensorless Enable，启用待校准的编码器。在 Encoder Calibration 中保持电机**轻载**并启动校准。更换或重装编码器、磁铁，或改变电机线序后，应重新校准。
+3. 确认有感速度环可稳定正反转，停止电机。保持电机**空载**，转轴可双向连续旋转。在 Anticogging Calibration 中核对主编码器、Calib Current、Speed Kp 和 Speed Ki，启动校准。八趟采集约需 67 秒。
+4. 正常完成后，补偿表自动写入独立 Flash 区。确认 Map Valid 为 `valid` 后，在 Advanced 中开启 Anticogging Enable。需要上电后保持开关状态时，点击「保存全部参数」。切换主编码器或重新校准编码器后需重新建立补偿表。
 
 <p align="center">
   <img src="./docs/images/motor-mode.png" alt="电机参数辨识" width="170" />
+</p>
+
+<p align="center">
+  <img src="./docs/images/anticogging-mode.png" alt="主编码器和抗齿槽补偿表状态" width="320" />
 </p>
 
 </details>
 
 | 控制模式 | 操作 |
 | --- | --- |
-| Current Mode | 调节 Current Ref，给定值和滑条范围受 Current Output Limit 限制。 |
+| Current Mode | 调节 Current Ref，给定值和滑条范围受 Current Output Limit 限制。Current Bandwidth 可设为 10～1500 Hz，默认 100 Hz。 |
 | Speed Mode | 调节 Speed Ref，给定值和滑条范围受 Speed Output Limit 限制。启用 Ramp Enable 后，用 Speed Acc 和 Speed Dec 设置加减速度。 |
 | Position Mode | 电机失能时将转轴移至机械零位，点击 Pos Zero Point 旁的置零按钮。Pos Ref 为相对零点的位置，0.25 表示正向四分之一圈。无感控制不支持位置模式。 |
 
@@ -140,7 +146,7 @@ Vector Mini 电机驱动器的 Windows 调试工具。通过 USB 虚拟串口连
 
 ## 六、典型使用流程
 
-连接并读取参数 → 核对电机、编码器和保护设置 → 辨识电机 → 校准编码器 → 核对并保存参数 → 选择控制模式试运行。
+连接并读取参数 → 核对电机、编码器和保护设置 → 辨识电机 → 校准编码器（按需执行抗齿槽校准） → 核对并保存参数 → 选择控制模式试运行。
 
 使用无感控制时跳过编码器校准。按需进行扫频测试。
 

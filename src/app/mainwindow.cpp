@@ -720,6 +720,8 @@ QString MainWindow::topDisplayModeText(DebugDisplayMode mode)
         return QStringLiteral("\u53c2\u6570\u8fa8\u8bc6");
     case DebugDisplayMode::EncoderCalibration:
         return QStringLiteral("\u7f16\u7801\u5668\u6821\u51c6");
+    case DebugDisplayMode::AnticoggingCalibration:
+        return QStringLiteral("\u6297\u9f7f\u69fd\u6821\u51c6");
     }
     return QString();
 }
@@ -735,6 +737,7 @@ QColor MainWindow::topDisplayModeColor(DebugDisplayMode mode)
         return QColor(0, 90, 230);
     case DebugDisplayMode::MotorIdentification:
     case DebugDisplayMode::EncoderCalibration:
+    case DebugDisplayMode::AnticoggingCalibration:
         return QColor(220, 0, 220);
     case DebugDisplayMode::MotorReleased:
         return QColor(17, 24, 39);
@@ -899,6 +902,9 @@ void MainWindow::onDeviceStatus(int mode, int error, int previousMode, int previ
         case 5:
             setTopDisplayMode(DebugDisplayMode::EncoderCalibration);
             break;
+        case 6:
+            setTopDisplayMode(DebugDisplayMode::AnticoggingCalibration);
+            break;
         default:
             setTopDisplayMode(DebugDisplayMode::MotorReleased);
             break;
@@ -910,7 +916,7 @@ void MainWindow::onDeviceStatus(int mode, int error, int previousMode, int previ
     if (hasFault) {
         // A fault invalidates any calibration that was in progress.
         m_lastCalibrationMode = 0;
-    } else if (mode == 4 || mode == 5) {
+    } else if (mode == 4 || mode == 5 || mode == 6) {
         m_lastCalibrationMode = mode;
     }
 
@@ -943,7 +949,7 @@ void MainWindow::onDeviceStatus(int mode, int error, int previousMode, int previ
             m_lastCalibrationMode = 0;
             syncCalibrationResultsForMode(completedMode);
         }
-    } else if (mode >= 1 && mode <= 5) {
+    } else if (mode >= 1 && mode <= 6) {
         m_debugRunLocked = true;
     }
 

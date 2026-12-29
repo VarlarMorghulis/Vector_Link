@@ -37,6 +37,7 @@ DemoDevice::DemoDevice()
     m_values[0x104] = 3.2f;
     m_values[0x107] = m_values[0x10c] = 1;
     m_values[0x11f] = 1000;
+    m_values[0x156] = 0;
     m_values[0] = m_values[0x4c] = 0;
     open(ReadWrite | Unbuffered);
     connect(&m_timer, &QTimer::timeout, this, &DemoDevice::tick);
@@ -66,8 +67,10 @@ void DemoDevice::setMode(int mode)
 {
     m_preview = false;
     if (mode == 7) m_position = 0;
-    m_values[0] = mode > 5 ? 0 : mode;
-    m_autoStop = mode == 4 || mode == 5 ? 1500 : 0;
+    if (mode == 6) m_values[0x156] = 1.f;
+    else if (mode == 5) m_values[0x156] = 0.f;
+    m_values[0] = mode > 6 ? 0 : mode;
+    m_autoStop = (mode >= 4 && mode <= 6) ? 1500 : 0;
     if (m_values[0] == 0 && m_points) finishSweep(SweepDoneStopped);
 }
 
@@ -86,7 +89,7 @@ qint64 DemoDevice::writeData(const char *data, qint64 size)
             const auto bits = qFromLittleEndian<quint32>(data + 10);
             float v;
             std::memcpy(&v, &bits, sizeof(v));
-            if (!std::isfinite(v) || id == 0x4c || (id == 0 && (v < 0 || v > 10 || v != std::trunc(v))))
+            if (!std::isfinite(v) || id == 0x4c || id == 0x156 || (id == 0 && (v < 0 || v > 10 || v != std::trunc(v))))
                 status = 6;
             else if (id == 0)
                 setMode(int(v));

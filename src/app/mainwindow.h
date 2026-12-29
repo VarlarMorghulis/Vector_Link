@@ -84,6 +84,11 @@ private:
     void scheduleSweepDisable();
     bool m_sweepDisablePending = false;
     bool checkRunConditions(quint64 generation, quint64 epoch);
+    QString startStateError(quint64 connection, quint64 epoch) const;
+    QString startMotorMode(int targetMode, quint64 connection, bool forSweep);
+    static QString startFaultText(int fault);
+    static QString startReplyText(DeviceSession::Reply reply);
+    static QString startFieldName(quint16 id);
     struct AxisUi
     {
         AxisPlotWidget *plot = nullptr;
@@ -138,6 +143,7 @@ private:
         PositionMode,
         MotorIdentification,
         EncoderCalibration,
+        AnticoggingCalibration,
     };
 
     enum class ActiveEncoderTarget
@@ -215,10 +221,11 @@ private:
     DebugDisplayMode m_topDisplayMode = DebugDisplayMode::MotorReleased;
     DebugFault m_topFault = DebugFault::None;
     bool m_debugRunLocked = false;
-    // Last calibration mode (4 = Calib_Motor_R_L_Flux, 5 = Calib_EncoderOffset)
-    // observed from the device. The firmware leaves a calibration through the
-    // transient Save_Param mode before Motor_Disable, so the host cannot rely on
-    // the immediately preceding mode alone to decide that calibration finished.
+    // Last calibration mode (4 = Calib_Motor_R_L_Flux, 5 = Calib_EncoderOffset,
+    // 6 = Calib_Anticogging) observed from the device. The firmware leaves a
+    // calibration through the transient Save_Param mode before Motor_Disable,
+    // so the host cannot rely on the immediately preceding mode alone to decide
+    // that calibration finished.
     int m_lastCalibrationMode = 0;
     QListWidget *m_firmwareList = nullptr;
     QWidget *m_firmwareItemsContainer = nullptr;
@@ -373,6 +380,7 @@ private:
     void onSweepPointReceived(const VectorLinkProtocol::SweepPoint &point);
     void onSweepFinished(const VectorLinkProtocol::SweepDone &done);
     void updateAnalysisCurrentAxisState();
+    QString calibrationStartConfirmPrompt(int debugTabIndex) const;
     QString sweepStartConfirmPrompt(int page) const;
     void resetSweepUi(bool running, const QString &statusText);
     void startSweep(bool confirmedByOperator=false);

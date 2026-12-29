@@ -16,7 +16,7 @@ namespace
 {
 const QStringList pages = { "firmware", "parameters", "debug", "analysis", "settings" };
 const QStringList axes = { "current", "speed", "position" };
-const QStringList debugModes = axes + QStringList { "motor_identification", "encoder_calibration" };
+const QStringList debugModes = axes + QStringList { "motor_identification", "encoder_calibration", "anticogging_calibration" };
 
 QJsonObject error(const QString &why) { return { { "error", why } }; }
 
@@ -489,7 +489,8 @@ QJsonObject MainWindow::requestModeValue(const QString &modeName, const QString 
     const auto epoch = m_device.statusEpoch();
     const auto reset = m_runtimeSetpointResetEpoch;
     const int mode = m_device.mode();
-    const bool sweep = page >= 5;
+    const int sweepBase = debugModes.size();
+    const bool sweep = page >= sweepBase;
     if (!m_device.available())
         return error("请先连接设备");
     if (mode != 0 && mode != ModeFields::runningMode(id))
@@ -547,10 +548,15 @@ QJsonObject MainWindow::requestModeValue(const QString &modeName, const QString 
             s.limit = max;
         } else if (id == MotorControlIsUseSensorless && target == 1) {
             float mtpa = 0;
-            double ui = 0;
+            float anticog = 0;
+            double uiMtpa = 0;
+            double uiAnticog = 0;
             if (!read(MotorControlIsUseMtpaFw, mtpa) || mtpa != 0
-                || !readParameterUiValueByKey("MTPA/Field Weakening enable", &ui) || ui != 0)
+                || !readParameterUiValueByKey("MTPA/Field Weakening enable", &uiMtpa) || uiMtpa != 0)
                 return "请先确认 MTPA/弱磁已关闭";
+            if (!read(MotorControlIsUseAnticogging, anticog) || anticog != 0
+                || !readParameterUiValueByKey("Anticogging enable", &uiAnticog) || uiAnticog != 0)
+                return "请先确认抗齿槽转矩补偿已关闭";
         }
         if (id == 0x148 || id == 0x149 || id == 0x14d || id == 0x14e) {
             const bool first = id == 0x148 || id == 0x14d;
@@ -569,11 +575,11 @@ QJsonObject MainWindow::requestModeValue(const QString &modeName, const QString 
         return error(why);
     const auto nav = controlTool("vl_navigate",
         { { "page", sweep ? "analysis" : "debug" },
-            { "tab", sweep ? (page == 7 ? "speed" : "current") : modeName } });
+            { "tab", sweep ? (page == sweepBase + 2 ? "speed" : "current") : modeName } });
     if (nav.contains("error") || !ready())
         return error("设备或页面状态变化，未写入");
-    if (page == 5 || page == 6)
-        syncParameterUiValueByKey("analysis/axis_select", page == 5 ? 1 : 0);
+    if (page == sweepBase || page == sweepBase + 1)
+        syncParameterUiValueByKey("analysis/axis_select", page == sweepBase ? 1 : 0);
     Snapshot now;
     if (auto why = check(now); !why.isEmpty())
         return error(why);
@@ -610,9 +616,10 @@ QJsonObject MainWindow::requestRun(const QString &mode)
     const int index = modes.indexOf(mode);
     if (index < 0 || AiPolicy::permissionLevel() != AiPolicy::Run)
         return error("无效模式或未授权 L2");
-    const bool sweep = index >= 5;
+    const int sweepBase = debugModes.size();
+    const bool sweep = index >= sweepBase;
     const int page = sweep ? 3 : 2;
-    const int tab = sweep ? int(index == 7) : index;
+    const int tab = sweep ? int(index == sweepBase + 2) : index;
     const quint64 session = m_device.generation();
     auto available = [&] {
         return m_aiEnabled && AiPolicy::permissionLevel() == AiPolicy::Run && session == m_device.generation()
@@ -627,12 +634,12 @@ QJsonObject MainWindow::requestRun(const QString &mode)
     if (selection.contains("error"))
         return selection;
     if (sweep && tab == 0)
-        syncParameterUiValueByKey("analysis/axis_select", index == 5 ? 1. : 0.);
+        syncParameterUiValueByKey("analysis/axis_select", index == sweepBase ? 1. : 0.);
     auto *stack = sweep ? m_analysisPages : m_leftPanel->findChild<QStackedWidget *>("debugModePages");
     const auto entryEpoch = m_device.statusEpoch();
     auto safe = [&] {
         return available() && m_currentModeIndex == page && stack && stack->currentIndex() == tab
-            && (!sweep || tab == 1 || m_analysisCurrentAxisId == (index == 5))
+            && (!sweep || tab == 1 || m_analysisCurrentAxisId == (index == sweepBase))
             && entryEpoch == m_device.statusEpoch();
     };
     if (!safe())

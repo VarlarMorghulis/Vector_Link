@@ -235,6 +235,15 @@ public:
             buttonRow->addStretch(1);
             layout->addLayout(buttonRow);
         }
+        // Keep the normal size, but leave room for every wrapped line above the buttons.
+        if (darkTheme) {
+            surface->ensurePolished();
+            const int extra = layout->totalHeightForWidth(surface->width()) - surface->height();
+            if (extra > 0) {
+                surface->resize(surface->width(), surface->height() + extra);
+                setFixedHeight(dialogSize.height() + extra);
+            }
+        }
     }
 };
 }
